@@ -13,6 +13,7 @@ fn start() -> anyhow::Result<()> {
     };
     let mut config = None;
     let mut recover_only = false;
+    let mut settings_requested = false;
     let mut args = std::env::args_os().skip(1);
     while let Some(arg) = args.next() {
         if arg == "--config" {
@@ -21,13 +22,38 @@ fn start() -> anyhow::Result<()> {
             ));
         } else if arg == "--recover" {
             recover_only = true;
+        } else if arg == "--settings" {
+            settings_requested = true;
         } else if arg == "--help" || arg == "-h" {
             println!(
-                "hyprsill [--config PATH] [--recover]\n\nRust window manager for Windows 10 1507+ and Windows 11 x64.\nDefault config: %APPDATA%\\hyprsill\\config.toml\n--recover restores windows from a previous interrupted session and exits.\nDefault exit shortcut: Win+Ctrl+Escape."
+                "hyprsill [--config PATH] [--settings | --recover]\n\nRust window manager for Windows 10 1507+ and Windows 11 x64.\nDefault config: %APPDATA%\\hyprsill\\config.toml\n--settings opens settings in the running instance, or starts Hyprsill with settings.\n--recover restores windows from a previous interrupted session and exits.\nRight-click the bar to open settings. Default exit shortcut: Win+Ctrl+Escape."
             );
             return Ok(());
         } else {
             bail!("unknown argument: {}", arg.to_string_lossy());
+        }
+    }
+    if settings_requested && recover_only {
+        bail!("--settings and --recover cannot be combined");
+    }
+    if settings_requested {
+        use windows_sys::Win32::UI::WindowsAndMessaging::*;
+        let existing = unsafe {
+            FindWindowW(
+                hyprsill_windows::wide("Hyprsill.Control.v1").as_ptr(),
+                std::ptr::null(),
+            )
+        };
+        if !existing.is_null() {
+            let mut owner = 0;
+            unsafe {
+                GetWindowThreadProcessId(existing, &mut owner);
+                AllowSetForegroundWindow(owner);
+            }
+            if unsafe { PostMessageW(existing, hyprsill_windows::WM_OPEN_SETTINGS, 0, 0) } == 0 {
+                bail!("cannot open settings in the running instance");
+            }
+            return Ok(());
         }
     }
     let _instance = Instance::acquire()?;
@@ -65,6 +91,9 @@ fn start() -> anyhow::Result<()> {
         control.hwnd,
     )?;
     app.initialize()?;
+    if settings_requested {
+        app.open_settings()?;
+    }
     eprintln!(
         "Hyprsill started. Config: {}. Exit: configured quit binding (default Win+Ctrl+Escape).",
         path.display()

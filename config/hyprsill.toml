@@ -25,6 +25,24 @@ height = 30
 font = "Segoe UI"
 font_size = 12.0
 
+[wallpaper]
+enabled = false
+mode = "color"
+path = ""
+images = []
+fit = "fill"
+color = "#18202a"
+interval_seconds = 300
+muted = true
+paused = false
+volume = 0
+pause_on_fullscreen = true
+pause_on_battery = true
+
+[[bindings]]
+keys = "Win+Ctrl+S"
+command = "settings"
+
 [[bindings]]
 keys = "Win+Left"
 command = "focus"

@@ -10,3 +10,4 @@ windows-sys.workspace = true
 hyprsill-core = { path = "../core" }
 hyprsill-windows = { path = "../windows" }
 hyprsill-render = { path = "../render" }
+hyprsill-ui = { path = "../ui" }

@@ -5,19 +5,20 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail, ensure};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
-use crate::{Direction, Layout};
+use crate::{Direction, Layout, Wallpaper};
 
 pub const EXAMPLE_CONFIG: &str = include_str!("../../../config/hyprsill.toml");
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
     pub general: General,
     pub appearance: Appearance,
     pub animation: Animation,
     pub bar: Bar,
+    pub wallpaper: Wallpaper,
     pub bindings: Vec<Binding>,
     pub rules: Vec<WindowRule>,
     pub workspaces: Vec<WorkspaceConfig>,
@@ -30,6 +31,7 @@ impl Default for Config {
             appearance: Appearance::default(),
             animation: Animation::default(),
             bar: Bar::default(),
+            wallpaper: Wallpaper::default(),
             bindings: Vec::new(),
             rules: Vec::new(),
             workspaces: Vec::new(),
@@ -37,7 +39,7 @@ impl Default for Config {
     }
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct General {
     pub layout: Layout,
@@ -56,7 +58,7 @@ impl Default for General {
     }
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Appearance {
     pub active_color: String,
@@ -81,7 +83,7 @@ impl Default for Appearance {
     }
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Animation {
     pub enabled: bool,
@@ -98,7 +100,7 @@ impl Default for Animation {
     }
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Bar {
     pub enabled: bool,
@@ -117,7 +119,7 @@ impl Default for Bar {
     }
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Binding {
     pub keys: String,
@@ -138,6 +140,7 @@ pub enum Action {
     Launch(Vec<String>),
     Close,
     Reload,
+    Settings,
     Quit,
 }
 
@@ -202,13 +205,14 @@ impl Binding {
             }
             "close" => Action::Close,
             "reload" => Action::Reload,
+            "settings" => Action::Settings,
             "quit" => Action::Quit,
             _ => bail!("unknown command: {}", self.command),
         })
     }
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct WindowRule {
     pub class: Option<String>,
@@ -219,7 +223,7 @@ pub struct WindowRule {
     pub monitor: Option<String>,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct WorkspaceConfig {
     pub monitor: String,
@@ -228,14 +232,24 @@ pub struct WorkspaceConfig {
 }
 
 impl Config {
-    pub fn load(path: &Path) -> Result<Self> {
-        let text = fs::read_to_string(path).with_context(|| format!("read {}", path.display()))?;
-        let config: Self = toml::from_str(&text).context("parse config")?;
+    pub fn parse(text: &str) -> Result<Self> {
+        let config: Self = toml::from_str(text).context("parse config")?;
         config.validate()?;
         Ok(config)
     }
 
+    pub fn to_toml(&self) -> Result<String> {
+        self.validate()?;
+        toml::to_string_pretty(self).context("serialize config")
+    }
+
+    pub fn load(path: &Path) -> Result<Self> {
+        let text = fs::read_to_string(path).with_context(|| format!("read {}", path.display()))?;
+        Self::parse(&text)
+    }
+
     pub fn validate(&self) -> Result<()> {
+        self.wallpaper.validate()?;
         ensure!(
             (1..=32).contains(&self.general.workspace_count),
             "workspace_count must be 1..=32"
@@ -253,6 +267,10 @@ impl Config {
         ensure!(
             (16..=96).contains(&self.bar.height) && (6.0..=32.0).contains(&self.bar.font_size),
             "invalid bar size"
+        );
+        ensure!(
+            !self.bar.font.trim().is_empty() && !self.bar.font.contains('\0'),
+            "bar.font must be a non-empty font name"
         );
         ensure!(
             (15..=240).contains(&self.animation.fps) && self.animation.duration_ms <= 2000,
@@ -290,6 +308,10 @@ impl Config {
         let mut workspaces = BTreeSet::new();
         for ws in &self.workspaces {
             ensure!(
+                !ws.monitor.trim().is_empty(),
+                "workspace monitor name cannot be empty"
+            );
+            ensure!(
                 (1..=self.general.workspace_count).contains(&ws.index),
                 "invalid workspace index"
             );
@@ -299,6 +321,20 @@ impl Config {
             );
         }
         for rule in &self.rules {
+            for selector in [
+                &rule.class,
+                &rule.process,
+                &rule.title_contains,
+                &rule.monitor,
+            ]
+            .into_iter()
+            .flatten()
+            {
+                ensure!(
+                    !selector.trim().is_empty(),
+                    "rule selectors and monitor names cannot be empty; omit unused fields"
+                );
+            }
             ensure!(
                 rule.class.is_some() || rule.process.is_some() || rule.title_contains.is_some(),
                 "rule requires a selector"

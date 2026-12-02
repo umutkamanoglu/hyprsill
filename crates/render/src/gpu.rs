@@ -79,8 +79,18 @@ impl Gpu {
     }
 
     pub fn surface(&self, hwnd: HWND, width: i32, height: i32) -> Result<Canvas> {
+        self.surface_layer(hwnd, width, height, true)
+    }
+
+    pub fn surface_layer(
+        &self,
+        hwnd: HWND,
+        width: i32,
+        height: i32,
+        above_children: bool,
+    ) -> Result<Canvas> {
         unsafe {
-            let target = self.composition.CreateTargetForHwnd(hwnd, true)?;
+            let target = self.composition.CreateTargetForHwnd(hwnd, above_children)?;
             let visual = self.composition.CreateVisual()?;
             let capacity_width = allocation_size(width);
             let capacity_height = allocation_size(height);

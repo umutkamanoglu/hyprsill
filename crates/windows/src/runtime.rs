@@ -20,11 +20,42 @@ pub const WM_ACTION: u32 = WM_APP + 2;
 pub const WM_CONFIG: u32 = WM_APP + 3;
 pub const WM_SURFACE: u32 = WM_APP + 4;
 pub const WM_MONITORS: u32 = WM_APP + 5;
+pub const WM_OPEN_SETTINGS: u32 = WM_APP + 6;
+pub const WM_SETTINGS: u32 = WM_APP + 7;
+pub const WM_WALLPAPER: u32 = WM_APP + 8;
+pub const TIMER_WALLPAPER: usize = 4;
 pub const TIMER_ANIMATION: usize = 1;
 pub const TIMER_CONFIG: usize = 2;
 pub const TIMER_CLOCK: usize = 3;
 
 static EVENT_TARGET: AtomicUsize = AtomicUsize::new(0);
+
+thread_local! {
+    static DEFERRED: std::cell::RefCell<std::collections::VecDeque<MSG>> = const { std::cell::RefCell::new(std::collections::VecDeque::new()) };
+}
+
+// Common file/color dialogs and MessageBox run nested native message pumps.
+// Retain control messages dispatched there for the application's main loop;
+// never re-enter its mutably borrowed settings state from a window procedure.
+pub fn deferred_message() -> Option<MSG> {
+    DEFERRED.with(|queue| queue.borrow_mut().pop_front())
+}
+
+fn defer_message(hwnd: HWND, message: u32, w: WPARAM, l: LPARAM) {
+    DEFERRED.with(|queue| {
+        let mut queue = queue.borrow_mut();
+        if message == WM_TIMER && queue.iter().any(|m| m.message == WM_TIMER && m.wParam == w) {
+            return;
+        }
+        queue.push_back(MSG {
+            hwnd,
+            message,
+            wParam: w,
+            lParam: l,
+            ..Default::default()
+        });
+    });
+}
 
 pub struct Instance(HANDLE);
 impl Instance {
@@ -120,6 +151,10 @@ impl ControlWindow {
     pub fn new() -> Result<Self> {
         unsafe extern "system" fn proc(hwnd: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT {
             match message {
+                WM_EVENT..=WM_WALLPAPER | WM_TIMER | WM_HOTKEY => {
+                    defer_message(hwnd, message, w, l);
+                    0
+                }
                 WM_DISPLAYCHANGE | WM_SETTINGCHANGE | WM_DPICHANGED => {
                     unsafe {
                         PostMessageW(hwnd, WM_MONITORS, message as usize, 0);

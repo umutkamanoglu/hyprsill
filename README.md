@@ -2,7 +2,7 @@
 
 Rust ile geliştirilen, Hyprland'dan esinlenen Windows pencere yöneticisi.
 Nihai hedef Explorer yerine kullanılabilen bir masaüstü kabuğu; mevcut sürüm
-Explorer yanında çalışmak üzere hazırlanmış **0.1.0 geliştirme prototipidir**.
+Explorer yanında çalışmak üzere hazırlanmış **0.2.0 geliştirme prototipidir**.
 
 ## Mevcut kapsam
 
@@ -15,11 +15,15 @@ Explorer yanında çalışmak üzere hazırlanmış **0.1.0 geliştirme prototip
 - Süre ve kare hızı hedefi ayarlanabilen pencere geçişleri.
 - Desteklenen sistemlerde bar arkasında blur; diğer sistemlerde düz yüzey.
 - Canlı TOML yenileme, pencere kuralları ve kesintiye uğrayan oturum için kurtarma günlüğü.
+- Yerel Windows ayarlar arayüzü; bütün seçenekler için formlar, kayıt listeleri,
+  dosya/renk seçiciler, geçici uygulama, kaydetme ve geri alma.
+- Monitör başına düz renk, resim, slayt gösterisi ve Media Foundation video arka planı.
 
 **Doğrulama durumu:** Kod derleme kontrolünden geçirildi. Kullanıcı sınırlı bir
 denemede bazı kısayolların çalıştığını bildirdi. Geliştirici tarafından test,
-benchmark veya uygulama çalıştırılmadı. Son akıcılık/odak değişiklikleri, görseller,
-kurtarma ve eski Windows uyumluluğu çalışma zamanında henüz doğrulanmadı.
+benchmark veya uygulama çalıştırılmadı. Grafik ayarlar, resim/video arka planı,
+son akıcılık/odak değişiklikleri, kurtarma ve eski Windows uyumluluğu çalışma
+zamanında henüz doğrulanmadı.
 Özellik listesi uygulanan kod kapsamını ifade eder.
 
 ## Platform ve derleme
@@ -51,6 +55,7 @@ kullanıcı izin verene kadar geliştirici tarafından çalıştırılmayacaktı
 .\target\release\hyprsill.exe
 .\target\release\hyprsill.exe --config C:\path\config.toml
 .\target\release\hyprsill.exe --recover
+.\target\release\hyprsill.exe --settings
 ```
 
 İlk başlangıçta `%APPDATA%\hyprsill\config.toml` yoksa örnek ayarlar oluşturulur.
@@ -67,6 +72,38 @@ Explorer kapatılmaz; registry'deki oturum kabuğu ayarı değiştirilmez.
 Uygulama normal kullanıcı yetkisiyle çalışır. Yönetici olarak çalışan veya
 erişilemeyen pencereler yönetilemeyebilir ve atlanır.
 
+## Grafik ayarlar ve duvar kâğıdı
+
+Barın üzerinde sağ tıklayın veya `hyprsill.exe --settings` kullanın. İkinci komut
+çalışan örneğin ayarlarını açar; çalışan örnek yoksa Hyprsill'i başlatır. Yeni
+oluşturulan ayar dosyalarında `Win+Ctrl+S` de atanır. Önceden var olan kısayollar
+kendiliğinden değiştirilmez.
+
+Sol menüde yerleşim, görünüm, hareket, bar, kısayollar, pencere kuralları,
+monitör/çalışma alanları ve duvar kâğıdı sayfaları bulunur. Kısayollar ve kurallar
+TOML yazmadan eklenebilir, düzenlenebilir, silinebilir ve sıralanabilir.
+
+- **Uygula:** geçerli taslağı çalışan uygulamada dener; dosyayı değiştirmez.
+- **Kaydet:** doğrular, uygular ve dosyayı atomik olarak değiştirir. Önceki içerik
+  `config.toml.bak` dosyasında saklanır. Kaydetme dosyanın yorumlarını/biçimini
+  yeniden düzenler; eski biçim yedekte kalır.
+- **İptal:** kaydedilmemiş taslağı atar, uygulanmış ayar önizlemesini geri alır.
+- **Varsayılanlar:** onay sonrasında varsayılan taslağı hazırlar; kendiliğinden kaydetmez.
+
+Duvar kâğıdı varsayılan olarak kapalıdır. Açmak için Duvar kâğıdı sayfasından
+etkinleştirin, içerik ve dosyayı seçip Uygula'ya basın. Kendi masaüstü yüzeyini
+açar; Explorer açıkken masaüstü simgelerini örtebilir. Kapatıldığında yüzey
+kaldırılır; Windows'un kendi arka plan ayarı değiştirilmez.
+
+Resimlerde doldur, sığdır, uzat ve ortala seçenekleri; slayt listesinde zaman
+aralığı vardır. Video döngüde oynatılır; ses, manuel duraklatma, fullscreen ve
+pilde duraklatma ayarlanabilir. Windows codec desteği kullanılır; ek oynatıcı
+kurulmaz. Açılamayan dosya veya eksik Media Feature Pack durumunda durum satırı /
+konsola hata yazılır ve düz zemin korunur. GIF resimleri ilk kare olarak okunur;
+hareketli içerik için video modu kullanılmalıdır.
+
+Detaylar: [docs/SETTINGS.md](docs/SETTINGS.md).
+
 ## Varsayılan kısayollar
 
 | Kısayol | İşlem |
@@ -82,6 +119,7 @@ erişilemeyen pencereler yönetilemeyebilir ve atlanır.
 | `Win + Return` | `cmd.exe` başlat |
 | `Win + Q` | Aktif pencereye normal kapatma isteği gönder |
 | `Win + Ctrl + R` | Ayarları yenile |
+| `Win + Ctrl + S` | Grafik ayarlar (yeni varsayılan dosyalarda) |
 | `Win + Ctrl + Escape` | Hyprsill'den çık ve pencereleri geri yükle |
 
 Kısayollar Windows'un bazı varsayılanlarını devralır. Yalnızca yapılandırılmış

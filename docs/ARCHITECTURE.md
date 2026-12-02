@@ -7,6 +7,7 @@
 | `hyprsill-core` | Geometri, pencere/monitör/çalışma alanı durumu, yerleşimler, TOML ve komutlar; Windows çağrısı içermez |
 | `hyprsill-windows` | Win32 keşif ve olayları, pencere işlemleri, DPI, kısayollar, dosya bildirimi ve kurtarma |
 | `hyprsill-render` | Direct3D11/DXGI aygıtı, DirectComposition yüzeyleri, Direct2D/DirectWrite çizimi, AppBar |
+| `hyprsill-ui` | Yerel ayar penceresi, kategori formları, kayıt editörleri ve dosya/renk seçiciler |
 | `hyprsill` | Başlangıç, olay döngüsü, politika, komut yürütme, animasyon ve katmanlar arası koordinasyon |
 
 Win32 ve COM kaynaklarının ömrü RAII ile yönetilir. COM apartment uygulamanın
@@ -62,7 +63,7 @@ arasında klavye ile taşıma, yöndeki pencereyle monitör/çalışma alanı de
 | `workspace`, `send-workspace` | `1..workspace_count` arasında sayı |
 | `layout` | `"dwindle"` veya `"master-stack"` |
 | `launch` | Çalıştırılabilir dosya ve argümanlarının string dizisi |
-| `toggle-floating`, `toggle-fullscreen`, `close`, `reload`, `quit` | Gerekmez |
+| `toggle-floating`, `toggle-fullscreen`, `close`, `reload`, `settings`, `quit` | Gerekmez |
 
 `launch` kabuk metni çalıştırmaz; dosya ve argümanlar `std::process::Command` ile
 ayrı geçirilir. Çalıştırılabilir dosya PATH üzerinden veya tam yolla çözümlenir.
@@ -76,6 +77,39 @@ bir monitör kuralı uygulanmaz; pencerenin mevcut monitörü korunur.
 
 İç API'ler henüz kararlı dış API değildir. Bu sürümde IPC, eklenti ABI'ı veya
 başka süreçlere açık komut sunucusu bulunmaz.
+
+`--settings`, aynı oturumdaki mevcut kontrol penceresine yalnızca ayarları açma
+mesajı gönderir; yeni bir yönetici örneği başlatmaz. Yerel ayar penceresi kendi
+durumunu ana döngüde işler; pencere prosedürleri bu duruma yeniden giriş yapmaz.
+Yerel modal dosya/renk seçicilerin iç mesaj döngüsünde dağıttığı kontrol olayları
+korunur ve dış döngüye dönünce işlenir; timer olayları aynı kimlik için birleştirilir.
+Bu modal seçimler sırasında pencere yönetimi kısa süreli bekleyebilir.
+
+Uygulama ve kaydetme hatasında önceki yapılandırma tekrar kurulmaya çalışılır.
+Geri dönüş de başarısız olursa yönetim durur ve pencere kurtarması çalışır.
+Ayar penceresi açıkken harici dosya yenilemesi bekletilir; kaydetme, açılıştaki
+dosya baytları değişmişse reddedilir. Karşılaştırma işbirliği yapmayan başka bir
+yazıcıya karşı dosya sistemi düzeyinde tam bir kilit değildir.
+
+Duvar kâğıdı katmanı ayrı ve kapatılabilirdir. Statik içerik WIC ile okunup GPU
+yüzeyine çizilir; 64 MP sınırı ve aygıtın bitmap boyutu gözetilir. Slaytlar yalnızca
+geçiş zamanı geldiğinde okunur. Video `IMFMediaEngine` ile kendi çocuk penceresine
+çizilir; oynatma döngüsü Media Foundation tarafından yürütülür. `mfplat.dll`
+yalnızca video gerektiğinde System32'den yüklenir; Windows N'de eksik medya
+bileşenleri ana uygulamanın yüklenmesini engellemez. Codec ve medya hataları
+yerel durum satırına/konsola aktarılır, sorunlu video kapatılıp düz zemin korunur.
+
+Video sesi/duraklatma ayarları kaynak yeniden açılmadan güncellenir. Yerleşim veya
+ekran alanı bildirimleri, kaynak ve monitör sınırları aynıysa videoyu yeniden
+başlatmaz. Statik arka plan tek başına periyodik timer açmaz; video politikası ve
+slaytlar için bir saniyelik kontrol kullanılır. HWND'ye geri dönüş yapan callback
+yerine nesil kimliği taşıyan mesajlar kullanılır; eski video olayları elenir.
+
+Wallpaper kendi üst düzey penceresidir. Explorer'ın masaüstü katmanı önünde,
+normal uygulamaların altında konumlandırılır. Explorer süreçleri, registry kabuk
+değeri, masaüstü simgesi dosyaları ve Windows wallpaper tercihi değiştirilmez.
+Explorer katmanını bulmak için masaüstü pencere sınıflarına bakılır; bu düzenin
+farklı Windows sürümlerindeki davranışı henüz çalışma zamanında doğrulanmadı.
 
 ## Görseller ve uyumluluk
 

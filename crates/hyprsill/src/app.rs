@@ -6,7 +6,8 @@ use std::{
 
 use anyhow::{Context, Result, bail, ensure};
 use hyprsill_core::*;
-use hyprsill_render::Renderer;
+use hyprsill_render::{Renderer, Wallpapers};
+use hyprsill_ui::{SettingsRequest, SettingsWindow};
 use hyprsill_windows as platform;
 use platform::{
     Journal, Keyboard, TIMER_ANIMATION, TIMER_CLOCK, TIMER_CONFIG, WM_ACTION, WM_CONFIG, WM_EVENT,
@@ -24,6 +25,8 @@ struct Transition {
 pub struct App {
     // Keyboard and visual resources disappear before the journal restores foreign windows.
     keyboard: Option<Keyboard>,
+    settings: Option<SettingsWindow>,
+    wallpapers: Wallpapers,
     renderer: Renderer,
     journal: Journal,
     desktop: Desktop,
@@ -48,8 +51,17 @@ impl App {
         platform::validate_bindings(&config.bindings)?;
         let keyboard = Keyboard::new(target, &config.bindings)?;
         let renderer = Renderer::new(target)?;
+        let wallpapers = Wallpapers::new(
+            target,
+            config_path
+                .parent()
+                .context("configuration directory missing")?
+                .to_path_buf(),
+        )?;
         Ok(Self {
             keyboard: Some(keyboard),
+            settings: None,
+            wallpapers,
             renderer,
             journal,
             desktop: Desktop::default(),
@@ -217,6 +229,9 @@ impl App {
             }
         }
         self.desktop.monitors = monitors;
+        self.wallpapers
+            .sync(&self.desktop.monitors, &self.config.wallpaper)?;
+        self.wallpaper_timer()?;
         let fallback = self.desktop.monitors[0].name.clone();
         if !self
             .desktop
@@ -550,6 +565,7 @@ impl App {
                 return Ok(());
             }
             Action::Reload => return self.reload(),
+            Action::Settings => return self.open_settings(),
             Action::Launch(args) => {
                 use std::os::windows::process::CommandExt;
                 if let Err(error) = std::process::Command::new(&args[0])
@@ -706,6 +722,12 @@ impl App {
     }
 
     fn reload(&mut self) -> Result<()> {
+        if let Some(settings) = &self.settings {
+            if std::fs::read(&self.config_path).ok().as_ref() != Some(&settings.expected_bytes) {
+                settings.report("Ayar dosyası dışarıdan değişti. Kaydetmeden önce pencereyi kapatıp yeniden açın.");
+            }
+            return Ok(());
+        }
         let config = match Config::load(&self.config_path).and_then(|config| {
             platform::validate_bindings(&config.bindings)?;
             Ok(config)
@@ -716,6 +738,17 @@ impl App {
                 return Ok(());
             }
         };
+        if config.to_toml()? == self.config.to_toml()? {
+            return Ok(());
+        }
+        if let Err(error) = self.apply_configuration(config) {
+            eprintln!("Configuration unchanged: {error:#}");
+        }
+        Ok(())
+    }
+
+    fn install_configuration(&mut self, config: Config) -> Result<()> {
+        platform::validate_bindings(&config.bindings)?;
         self.keyboard.take();
         match Keyboard::new(self.target, &config.bindings) {
             Ok(keyboard) => self.keyboard = Some(keyboard),
@@ -725,10 +758,11 @@ impl App {
                         .context("cannot restore previous shortcuts")?,
                 );
                 eprintln!("Configuration unchanged: {error:#}");
-                return Ok(());
+                return Err(error);
             }
         }
         self.config = config;
+        self.wallpapers.invalidate();
         for ((monitor, index), ws) in &mut self.desktop.workspaces {
             ws.layout = self.config.layout_for(monitor, *index);
         }
@@ -737,7 +771,115 @@ impl App {
         self.targets.clear();
         self.reflow()?;
         eprintln!("Configuration reloaded");
+        self.wallpapers
+            .tick(&self.desktop, &self.config.wallpaper)?;
         Ok(())
+    }
+
+    fn apply_configuration(&mut self, config: Config) -> Result<()> {
+        config.validate()?;
+        platform::validate_bindings(&config.bindings)?;
+        let previous = self.config.clone();
+        match self.install_configuration(config) {
+            Ok(()) => Ok(()),
+            Err(error) => {
+                if let Err(restore) = self.install_configuration(previous) {
+                    self.quitting = true;
+                    bail!(
+                        "Ayar uygulanamadı: {error:#}. Önceki durum geri alınamadı: {restore:#}. Pencereler geri yüklenerek kapanılıyor."
+                    );
+                }
+                Err(error)
+            }
+        }
+    }
+
+    pub fn open_settings(&mut self) -> Result<()> {
+        if let Some(settings) = &self.settings {
+            settings.show();
+            return Ok(());
+        }
+        self.settings = Some(SettingsWindow::new(
+            self.target,
+            &self.config,
+            self.config_path.clone(),
+            &self.desktop.monitors,
+        )?);
+        Ok(())
+    }
+
+    fn settings_command(&mut self, sender: HWND, command: usize) -> Result<()> {
+        let Some(mut settings) = self.settings.take() else {
+            return Ok(());
+        };
+        let request = match settings.handle(sender, command) {
+            Ok(request) => request,
+            Err(error) => {
+                settings.report_error(&format!("{error:#}"));
+                self.settings = Some(settings);
+                return Ok(());
+            }
+        };
+        let result = match request {
+            Some(SettingsRequest::Apply(config)) => self
+                .apply_configuration(config.clone())
+                .and_then(|_| settings.accepted(&config, None)),
+            Some(SettingsRequest::Save(config)) => {
+                let previous = self.config.clone();
+                self.apply_configuration(config.clone()).and_then(|_| {
+                    match platform::save_config(&settings.path, &config, &settings.expected_bytes) {
+                        Ok(bytes) => settings.accepted(&config, Some(bytes)),
+                        Err(error) => {
+                            if let Err(restore) = self.apply_configuration(previous) {
+                                self.quitting = true;
+                                return Err(restore.context(format!("Kaydedilemedi: {error:#}")));
+                            }
+                            Err(error)
+                        }
+                    }
+                })
+            }
+            Some(SettingsRequest::Close(previous)) => {
+                if let Some(previous) = previous {
+                    if let Err(error) = self.apply_configuration(previous) {
+                        settings.report_error(&format!("{error:#}"));
+                        self.settings = Some(settings);
+                        return Ok(());
+                    }
+                }
+                drop(settings);
+                return self.reload();
+            }
+            None => Ok(()),
+        };
+        if let Err(error) = result {
+            settings.report_error(&format!("{error:#}"));
+        }
+        self.settings = Some(settings);
+        self.wallpaper_errors();
+        Ok(())
+    }
+
+    fn wallpaper_timer(&self) -> Result<()> {
+        unsafe {
+            if self.wallpapers.needs_timer() {
+                ensure!(
+                    SetTimer(self.target, platform::TIMER_WALLPAPER, 1000, None) != 0,
+                    "start wallpaper timer"
+                );
+            } else {
+                KillTimer(self.target, platform::TIMER_WALLPAPER);
+            }
+        }
+        Ok(())
+    }
+    fn wallpaper_errors(&mut self) {
+        for error in self.wallpapers.take_errors() {
+            eprintln!("Wallpaper: {error}");
+            if let Some(settings) = &self.settings {
+                settings.report(&format!("Duvar kâğıdı: {error}"));
+            }
+        }
     }
 
     fn event(&mut self, event: u32, id: WindowId) -> Result<()> {
@@ -867,14 +1009,46 @@ impl App {
     pub fn run(&mut self) -> Result<()> {
         let mut message = MSG::default();
         while !self.quitting {
-            let status = unsafe { GetMessageW(&mut message, std::ptr::null_mut(), 0, 0) };
+            let status = if let Some(deferred) = platform::deferred_message() {
+                message = deferred;
+                1
+            } else {
+                unsafe { GetMessageW(&mut message, std::ptr::null_mut(), 0, 0) }
+            };
             if status == 0 {
                 break;
             }
             if status == -1 {
                 bail!(platform::last_error("GetMessageW"));
             }
+            if (WM_KEYFIRST..=WM_KEYLAST).contains(&message.message)
+                && self
+                    .settings
+                    .as_ref()
+                    .is_some_and(|settings| settings.is_dialog_message(&message))
+            {
+                continue;
+            }
             let result = match message.message {
+                platform::WM_OPEN_SETTINGS => {
+                    if let Err(error) = self.open_settings() {
+                        eprintln!("Settings: {error:#}");
+                    }
+                    Ok(())
+                }
+                platform::WM_SETTINGS => {
+                    self.settings_command(message.wParam as HWND, message.lParam as usize)
+                }
+                platform::WM_WALLPAPER => {
+                    self.wallpapers
+                        .media_event(message.wParam, message.lParam as u32);
+                    self.wallpapers
+                        .tick(&self.desktop, &self.config.wallpaper)?;
+                    self.wallpaper_timer()
+                }
+                WM_TIMER if message.wParam == platform::TIMER_WALLPAPER => {
+                    self.wallpapers.tick(&self.desktop, &self.config.wallpaper)
+                }
                 WM_EVENT => self.event(message.wParam as u32, window_id(message.lParam as HWND)),
                 WM_ACTION | WM_HOTKEY => {
                     let index = if message.message == WM_HOTKEY {
@@ -936,6 +1110,7 @@ impl App {
                     Ok(())
                 }
             };
+            self.wallpaper_errors();
             if let Err(error) = result {
                 // Platform/render failures stop management and trigger journal restoration;
                 // malformed config and failed user commands are handled at their boundaries.
@@ -952,6 +1127,7 @@ impl Drop for App {
             KillTimer(self.target, TIMER_ANIMATION);
             KillTimer(self.target, TIMER_CONFIG);
             KillTimer(self.target, TIMER_CLOCK);
+            KillTimer(self.target, platform::TIMER_WALLPAPER);
         }
     }
 }

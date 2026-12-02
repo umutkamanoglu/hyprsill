@@ -27,6 +27,14 @@ static CONTROL: AtomicUsize = AtomicUsize::new(0);
 unsafe extern "system" fn surface_proc(hwnd: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     let target = CONTROL.load(Ordering::Relaxed) as HWND;
     match message {
+        WM_RBUTTONUP => {
+            if !target.is_null() {
+                unsafe {
+                    PostMessageW(target, hyprsill_windows::WM_OPEN_SETTINGS, 0, 0);
+                }
+            }
+            0
+        }
         WM_NCHITTEST => {
             if unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } == 1 {
                 HTCLIENT as isize
