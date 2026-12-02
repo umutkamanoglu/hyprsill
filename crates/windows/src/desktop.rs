@@ -328,27 +328,84 @@ pub fn set_dpi_awareness() {
 }
 
 pub fn place_windows(positions: &[(WindowId, Rect)]) -> Result<()> {
-    if positions.is_empty() {
-        return Ok(());
+    // DeferWindowPos requires a common parent. GetParent would return the owner
+    // for an owned top-level window, so use GA_PARENT to obtain the real parent.
+    let mut groups = std::collections::BTreeMap::<usize, Vec<(WindowId, Rect)>>::new();
+    unsafe {
+        for &(id, rect) in positions {
+            if IsWindow(handle(id)) != 0 {
+                let parent = GetAncestor(handle(id), GA_PARENT) as usize;
+                groups.entry(parent).or_default().push((id, rect));
+            }
+        }
     }
+    for group in groups.values() {
+        if let Err(batch_error) = place_batch(group) {
+            // A window can disappear between enumeration and batch submission.
+            // A failed DeferWindowPos invalidates the batch; never EndDefer it.
+            // Retry independently, preserving non-blocking cross-thread behavior
+            // through the flag supported by SetWindowPos, rather than DeferWindowPos.
+            static FALLBACK_WARNING: std::sync::Once = std::sync::Once::new();
+            FALLBACK_WARNING.call_once(|| {
+                eprintln!(
+                    "Batch positioning unavailable; retrying windows individually: {batch_error:#}"
+                );
+            });
+            for &(id, r) in group {
+                unsafe {
+                    if IsWindow(handle(id)) == 0 {
+                        continue;
+                    }
+                    if SetWindowPos(
+                        handle(id),
+                        null_mut(),
+                        r.x,
+                        r.y,
+                        r.width,
+                        r.height,
+                        SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_ASYNCWINDOWPOS,
+                    ) == 0
+                    {
+                        let error = last_error("SetWindowPos");
+                        if IsWindow(handle(id)) == 0 {
+                            continue;
+                        }
+                        return Err(error).with_context(|| format!(
+                            "position window {id:#x} at ({}, {}) {}x{} after batch failure: {batch_error:#}",
+                            r.x, r.y, r.width, r.height,
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn place_batch(positions: &[(WindowId, Rect)]) -> Result<()> {
     unsafe {
         let mut batch = BeginDeferWindowPos(positions.len() as i32);
         if batch.is_null() {
             bail!(last_error("BeginDeferWindowPos"));
         }
-        for (id, r) in positions {
+        for &(id, r) in positions {
             batch = DeferWindowPos(
                 batch,
-                handle(*id),
+                handle(id),
                 null_mut(),
                 r.x,
                 r.y,
                 r.width,
                 r.height,
-                SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_ASYNCWINDOWPOS,
+                SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER,
             );
             if batch.is_null() {
-                bail!(last_error("DeferWindowPos"));
+                return Err(last_error("DeferWindowPos")).with_context(|| {
+                    format!(
+                        "batch window {id:#x} at ({}, {}) {}x{}",
+                        r.x, r.y, r.width, r.height,
+                    )
+                });
             }
         }
         if EndDeferWindowPos(batch) == 0 {

@@ -22,7 +22,11 @@ Dosya izleyici bekleyen ayrı bir iş parçacığıdır; periyodik dizin taramas
 4. WinEvent mesajları yönetilen pencere durumunu günceller.
 5. Görünen tiled pencereler için seçili algoritma geometri hesaplar. Floating ve
    fullscreen pencereler ayrı konumlandırılır; DWM'nin görünmez çerçevesi hesaba katılır.
-6. Konumlar mümkün olduğunda tek `DeferWindowPos` grubuyla uygulanır. Animasyon
+6. Konumlar gerçek üst pencereye göre `DeferWindowPos` gruplarıyla uygulanır.
+   Toplu çağrı yalnızca belgelenmiş bayrakları kullanır; `SWP_ASYNCWINDOWPOS`
+   yalnızca tekil `SetWindowPos` alternatifinde kullanılır. Toplu çağrı reddedilirse
+   pencereler tek tek denenir; arada kapanan pencereler atlanır. Yaşayan bir pencere
+   hâlâ konumlandırılamıyorsa HWND ve geometri içeren hata ile kurtarmaya geçilir. Animasyon
    açıksa mevcut konumdan hedefe cubic ease-out kullanılır; yeni hedef aynı
    pencerenin eski geçişinin yerini alır.
 7. Geçişler bitince animasyon zamanlayıcısı durur. Saat dakikada bir yenilenir;
