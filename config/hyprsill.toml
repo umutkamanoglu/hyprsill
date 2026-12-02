@@ -1,0 +1,186 @@
+# Copy to %APPDATA%\hyprsill\config.toml. Values are logical pixels (96 DPI).
+[general]
+layout = "dwindle"
+workspace_count = 9
+gap_inner = 8
+gap_outer = 12
+
+[appearance]
+active_color = "#89b4fa"
+inactive_color = "#45475a"
+background = "#181825"
+foreground = "#cdd6f4"
+border_width = 2
+shadow_size = 8
+blur = true
+
+[animation]
+enabled = true
+duration_ms = 160
+fps = 60
+
+[bar]
+enabled = true
+height = 30
+font = "Segoe UI"
+font_size = 12.0
+
+[[bindings]]
+keys = "Win+Left"
+command = "focus"
+argument = "left"
+[[bindings]]
+keys = "Win+Right"
+command = "focus"
+argument = "right"
+[[bindings]]
+keys = "Win+Up"
+command = "focus"
+argument = "up"
+[[bindings]]
+keys = "Win+Down"
+command = "focus"
+argument = "down"
+[[bindings]]
+keys = "Win+Shift+Left"
+command = "move"
+argument = "left"
+[[bindings]]
+keys = "Win+Shift+Right"
+command = "move"
+argument = "right"
+[[bindings]]
+keys = "Win+Shift+Up"
+command = "move"
+argument = "up"
+[[bindings]]
+keys = "Win+Shift+Down"
+command = "move"
+argument = "down"
+[[bindings]]
+keys = "Win+Ctrl+Left"
+command = "resize"
+argument = "left"
+[[bindings]]
+keys = "Win+Ctrl+Right"
+command = "resize"
+argument = "right"
+[[bindings]]
+keys = "Win+Ctrl+Up"
+command = "resize"
+argument = "up"
+[[bindings]]
+keys = "Win+Ctrl+Down"
+command = "resize"
+argument = "down"
+[[bindings]]
+keys = "Win+Space"
+command = "toggle-floating"
+[[bindings]]
+keys = "Win+F"
+command = "toggle-fullscreen"
+[[bindings]]
+keys = "Win+Return"
+command = "launch"
+argument = ["cmd.exe"]
+[[bindings]]
+keys = "Win+Q"
+command = "close"
+[[bindings]]
+keys = "Win+Ctrl+R"
+command = "reload"
+[[bindings]]
+keys = "Win+Ctrl+Escape"
+command = "quit"
+[[bindings]]
+keys = "Win+D"
+command = "layout"
+argument = "dwindle"
+[[bindings]]
+keys = "Win+M"
+command = "layout"
+argument = "master-stack"
+[[bindings]]
+keys = "Win+1"
+command = "workspace"
+argument = 1
+[[bindings]]
+keys = "Win+2"
+command = "workspace"
+argument = 2
+[[bindings]]
+keys = "Win+3"
+command = "workspace"
+argument = 3
+[[bindings]]
+keys = "Win+4"
+command = "workspace"
+argument = 4
+[[bindings]]
+keys = "Win+5"
+command = "workspace"
+argument = 5
+[[bindings]]
+keys = "Win+6"
+command = "workspace"
+argument = 6
+[[bindings]]
+keys = "Win+7"
+command = "workspace"
+argument = 7
+[[bindings]]
+keys = "Win+8"
+command = "workspace"
+argument = 8
+[[bindings]]
+keys = "Win+9"
+command = "workspace"
+argument = 9
+[[bindings]]
+keys = "Win+Shift+1"
+command = "send-workspace"
+argument = 1
+[[bindings]]
+keys = "Win+Shift+2"
+command = "send-workspace"
+argument = 2
+[[bindings]]
+keys = "Win+Shift+3"
+command = "send-workspace"
+argument = 3
+[[bindings]]
+keys = "Win+Shift+4"
+command = "send-workspace"
+argument = 4
+[[bindings]]
+keys = "Win+Shift+5"
+command = "send-workspace"
+argument = 5
+[[bindings]]
+keys = "Win+Shift+6"
+command = "send-workspace"
+argument = 6
+[[bindings]]
+keys = "Win+Shift+7"
+command = "send-workspace"
+argument = 7
+[[bindings]]
+keys = "Win+Shift+8"
+command = "send-workspace"
+argument = 8
+[[bindings]]
+keys = "Win+Shift+9"
+command = "send-workspace"
+argument = 9
+
+# Optional selectors are ANDed; matching rules apply in order (last value wins).
+# [[rules]]
+# process = "notepad.exe"
+# floating = true
+# workspace = 2
+# monitor = '\\.\DISPLAY1'
+
+# [[workspaces]]
+# monitor = '\\.\DISPLAY1'
+# index = 2
+# layout = "master-stack"

@@ -1,0 +1,13 @@
+[package]
+name = "hyprsill-render"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+windows.workspace = true
+windows-sys.workspace = true
+windows-numerics = "0.2"
+hyprsill-core = { path = "../core" }
+hyprsill-windows = { path = "../windows" }
