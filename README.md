@@ -16,10 +16,11 @@ Explorer yanında çalışmak üzere hazırlanmış **0.1.0 geliştirme prototip
 - Desteklenen sistemlerde bar arkasında blur; diğer sistemlerde düz yüzey.
 - Canlı TOML yenileme, pencere kuralları ve kesintiye uğrayan oturum için kurtarma günlüğü.
 
-**Doğrulama durumu:** Kod derleme kontrolünden geçirildi. Kullanıcının talebi
-doğrultusunda test ve benchmark çalıştırılmadı; uygulama açılmadı. Pencere
-davranışları, görseller, kurtarma ve eski Windows uyumluluğu çalışma zamanında
-henüz doğrulanmadı. Özellik listesi uygulanan kod kapsamını ifade eder.
+**Doğrulama durumu:** Kod derleme kontrolünden geçirildi. Kullanıcı sınırlı bir
+denemede bazı kısayolların çalıştığını bildirdi. Geliştirici tarafından test,
+benchmark veya uygulama çalıştırılmadı. Son akıcılık/odak değişiklikleri, görseller,
+kurtarma ve eski Windows uyumluluğu çalışma zamanında henüz doğrulanmadı.
+Özellik listesi uygulanan kod kapsamını ifade eder.
 
 ## Platform ve derleme
 

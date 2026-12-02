@@ -18,6 +18,7 @@ struct Transition {
     from: Rect,
     to: Rect,
     start: Instant,
+    last_applied: Rect,
 }
 
 pub struct App {
@@ -31,6 +32,7 @@ pub struct App {
     target: HWND,
     hidden: BTreeSet<WindowId>,
     animations: BTreeMap<WindowId, Transition>,
+    animation_interval: Option<u32>,
     targets: BTreeMap<WindowId, Rect>,
     dragging: Option<WindowId>,
     quitting: bool,
@@ -56,6 +58,7 @@ impl App {
             target,
             hidden: BTreeSet::new(),
             animations: BTreeMap::new(),
+            animation_interval: None,
             targets: BTreeMap::new(),
             dragging: None,
             quitting: false,
@@ -410,6 +413,7 @@ impl App {
                         from: current,
                         to: *position,
                         start: now,
+                        last_applied: current,
                     },
                 );
             } else {
@@ -424,37 +428,45 @@ impl App {
         self.renderer.paint(&self.desktop, &self.config)
     }
 
-    fn update_animation_timer(&self) -> Result<()> {
+    fn update_animation_timer(&mut self) -> Result<()> {
+        let interval =
+            (!self.animations.is_empty()).then(|| (1000 / self.config.animation.fps).max(1));
+        if self.animation_interval == interval {
+            return Ok(());
+        }
         unsafe {
-            if self.animations.is_empty() {
+            if interval.is_none() {
                 KillTimer(self.target, TIMER_ANIMATION);
             } else {
                 ensure!(
-                    SetTimer(
-                        self.target,
-                        TIMER_ANIMATION,
-                        (1000 / self.config.animation.fps).max(1),
-                        None
-                    ) != 0,
+                    SetTimer(self.target, TIMER_ANIMATION, interval.unwrap(), None) != 0,
                     "cannot start animation timer"
                 );
             }
         }
+        self.animation_interval = interval;
         Ok(())
     }
 
     fn animate(&mut self) -> Result<()> {
+        if self.animations.is_empty() {
+            return self.update_animation_timer();
+        }
         let duration = self.config.animation.duration_ms.max(1) as f32;
         let mut finished = Vec::new();
         let mut positions = Vec::new();
-        for (id, transition) in &self.animations {
+        for (id, transition) in &mut self.animations {
             if !platform::exists(*id) {
                 finished.push(*id);
                 continue;
             }
             let t = (transition.start.elapsed().as_secs_f32() * 1000.0 / duration).min(1.0);
             let eased = 1.0 - (1.0 - t).powi(3);
-            positions.push((*id, transition.from.lerp(transition.to, eased)));
+            let position = transition.from.lerp(transition.to, eased);
+            if position != transition.last_applied {
+                positions.push((*id, position));
+                transition.last_applied = position;
+            }
             if t >= 1.0 {
                 finished.push(*id);
             }
@@ -464,10 +476,22 @@ impl App {
             self.animations.remove(&id);
         }
         self.update_animation_timer()?;
-        self.renderer.paint(&self.desktop, &self.config)
+        if !positions.is_empty() {
+            self.renderer.paint(&self.desktop, &self.config)?;
+        }
+        Ok(())
     }
 
     fn switch_workspace(&mut self, monitor: &str, index: u8) -> Result<()> {
+        self.activate_workspace(monitor, index, None)
+    }
+
+    fn activate_workspace(
+        &mut self,
+        monitor: &str,
+        index: u8,
+        preferred: Option<WindowId>,
+    ) -> Result<()> {
         ensure!(
             (1..=self.config.general.workspace_count).contains(&index),
             "workspace out of range"
@@ -479,13 +503,21 @@ impl App {
         }
         self.desktop.active_monitor = monitor.into();
         self.reflow()?;
-        let focus = self
+        let remembered = self
             .desktop
             .workspaces
             .get(&(monitor.into(), index))
             .and_then(|ws| ws.last_focus)
             .filter(|id| self.desktop.windows.get(id).is_some_and(|w| !w.minimized))
             .or_else(|| self.desktop.visible_ids(monitor).first().copied());
+        let focus = preferred
+            .filter(|id| {
+                self.desktop
+                    .windows
+                    .get(id)
+                    .is_some_and(|w| w.monitor == monitor && w.workspace == index && !w.minimized)
+            })
+            .or(remembered);
         if let Some(id) = focus {
             self.request_focus(id);
         } else {
@@ -495,7 +527,15 @@ impl App {
     }
 
     fn request_focus(&mut self, id: WindowId) {
-        if platform::focus(id) {
+        if !self
+            .desktop
+            .windows
+            .get(&id)
+            .is_some_and(|w| self.desktop.visible(w) && !w.minimized)
+        {
+            return;
+        }
+        if platform::foreground() == id || platform::focus(id) {
             self.foreground_changed(id);
         } else {
             eprintln!("Windows declined focus for {id}");
@@ -558,6 +598,7 @@ impl App {
                         };
                         if matches!(action, Action::Focus(_)) {
                             self.request_focus(other);
+                            return self.renderer.paint(&self.desktop, &self.config);
                         } else {
                             let target_window = self.desktop.windows[&other].clone();
                             if window.monitor == target_window.monitor
@@ -729,10 +770,18 @@ impl App {
                 }
             }
             EVENT_SYSTEM_FOREGROUND => {
+                // WinEvents are queued; a superseded focus event must not switch
+                // workspaces back or steal focus from the actual foreground window.
+                if platform::foreground() != id {
+                    return Ok(());
+                }
+                let known = self.desktop.windows.contains_key(&id);
                 self.adopt(id);
                 if let Some(window) = self.desktop.windows.get(&id).cloned() {
                     if !self.desktop.visible(&window) {
-                        self.switch_workspace(&window.monitor, window.workspace)?;
+                        self.activate_workspace(&window.monitor, window.workspace, Some(id))?;
+                    } else if !known {
+                        self.reflow()?;
                     }
                 }
                 self.foreground_changed(id);
@@ -865,7 +914,7 @@ impl App {
                 }
                 WM_SURFACE => {
                     if message.wParam == usize::MAX {
-                        self.renderer.invalidate();
+                        self.renderer.invalidate_surface(message.lParam as HWND);
                         self.renderer.paint(&self.desktop, &self.config)
                     } else if message.wParam == usize::MAX - 1 {
                         self.refresh_monitors(true).and_then(|_| self.reflow())

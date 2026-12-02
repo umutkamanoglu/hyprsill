@@ -189,11 +189,15 @@ struct BarSurface {
     dpi: u32,
     blur: bool,
     last_text: String,
+    shown: bool,
 }
 struct Decoration {
     canvas: Canvas,
     window: SurfaceWindow,
     active: bool,
+    dirty: bool,
+    position: Option<Rect>,
+    margin: i32,
 }
 
 pub struct Renderer {
@@ -231,6 +235,18 @@ impl Renderer {
         self.dirty = true;
     }
 
+    pub fn invalidate_surface(&mut self, hwnd: HWND) {
+        if let Some(bar) = self.bars.values_mut().find(|bar| bar.window.hwnd == hwnd) {
+            bar.last_text.clear();
+        } else if let Some(decoration) = self
+            .decorations
+            .values_mut()
+            .find(|decoration| decoration.window.hwnd == hwnd)
+        {
+            decoration.dirty = true;
+        }
+    }
+
     pub fn sync_monitors(&mut self, monitors: &[Monitor], config: &Config) -> Result<()> {
         self.bars
             .retain(|name, _| config.bar.enabled && monitors.iter().any(|m| m.name == *name));
@@ -256,6 +272,7 @@ impl Renderer {
                         dpi: monitor.dpi,
                         blur: false,
                         last_text: String::new(),
+                        shown: false,
                     },
                 );
             }
@@ -326,15 +343,19 @@ impl Renderer {
             let fullscreen = desktop.windows.values().any(|w| {
                 w.monitor == monitor.name && w.fullscreen && desktop.visible(w) && !w.minimized
             });
-            unsafe {
-                ShowWindow(
-                    bar.window.hwnd,
-                    if fullscreen {
-                        SW_HIDE
-                    } else {
-                        SW_SHOWNOACTIVATE
-                    },
-                );
+            let shown = !fullscreen;
+            if bar.shown != shown {
+                unsafe {
+                    ShowWindow(
+                        bar.window.hwnd,
+                        if fullscreen {
+                            SW_HIDE
+                        } else {
+                            SW_SHOWNOACTIVATE
+                        },
+                    );
+                }
+                bar.shown = shown;
             }
             if fullscreen {
                 continue;
@@ -473,14 +494,19 @@ impl Renderer {
                         canvas,
                         window,
                         active,
+                        dirty: true,
+                        position: None,
+                        margin,
                     },
                 );
                 redraw = true;
             }
             let decoration = self.decorations.get_mut(&id).unwrap();
-            redraw |=
-                decoration.canvas.resize(&self.gpu, width, height)? || decoration.active != active;
-            if redraw {
+            let resized = decoration.canvas.resize(&self.gpu, width, height)?;
+            let region_changed =
+                resized || decoration.position.is_none() || decoration.margin != margin;
+            redraw |= region_changed || decoration.active != active || decoration.dirty;
+            if region_changed {
                 // A real window region excludes the application content from hit testing,
                 // including across process/thread boundaries (HTTRANSPARENT alone does not).
                 unsafe {
@@ -503,6 +529,9 @@ impl Renderer {
                         DeleteObject(inner);
                     }
                 }
+                decoration.margin = margin;
+            }
+            if redraw {
                 self.gpu.draw(&decoration.canvas, |context| {
                     unsafe {
                         for layer in 0..shadow {
@@ -551,18 +580,37 @@ impl Renderer {
                     Ok(())
                 })?;
                 decoration.active = active;
+                decoration.dirty = false;
                 changed = true;
             }
+            let position = Rect {
+                x: visible.x - margin,
+                y: visible.y - margin,
+                width,
+                height,
+            };
+            let moved = decoration.position != Some(position);
             unsafe {
-                SetWindowPos(
-                    decoration.window.hwnd,
-                    handle(id),
-                    visible.x - margin,
-                    visible.y - margin,
-                    width,
-                    height,
-                    SWP_NOACTIVATE | SWP_SHOWWINDOW,
-                );
+                if moved || GetWindow(decoration.window.hwnd, GW_HWNDPREV) != handle(id) {
+                    let placed = SetWindowPos(
+                        decoration.window.hwnd,
+                        handle(id),
+                        visible.x - margin,
+                        visible.y - margin,
+                        width,
+                        height,
+                        SWP_NOACTIVATE
+                            | SWP_SHOWWINDOW
+                            | if moved { 0 } else { SWP_NOMOVE | SWP_NOSIZE },
+                    );
+                    if placed == 0 {
+                        bail!(
+                            "Position decoration for {id:#x}: {}",
+                            last_error("SetWindowPos")
+                        );
+                    }
+                    decoration.position = Some(position);
+                }
             }
         }
         if changed {

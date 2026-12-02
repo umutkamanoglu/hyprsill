@@ -32,6 +32,17 @@ Dosya izleyici bekleyen ayrı bir iş parçacığıdır; periyodik dizin taramas
 7. Geçişler bitince animasyon zamanlayıcısı durur. Saat dakikada bir yenilenir;
    boşta sürekli render veya pencere tarama döngüsü yoktur.
 
+Animasyon zamanlayıcısı yalnızca geçişler başladığında veya ayarlanan aralık
+değiştiğinde kurulur; her karede yeniden başlatılmaz. Yuvarlama nedeniyle aynı
+piksel geometrisini üreten kareler yeni konumlandırma isteği göndermez. Odak
+komutları yerleşimi yeniden hesaplamadan yalnızca odak/görünüm durumunu günceller.
+
+Kuyrukta gecikmiş foreground olayları güncel Windows foreground penceresiyle
+eşleşmiyorsa elenir. Başka çalışma alanındaki bir pencerenin etkinleşmesi o
+çalışma alanını açarken önceliği o pencereye verir; önce hatırlanan başka bir
+pencereye odaklanıp sonra geri dönmez. Görünmeyen veya minimize pencerelere
+uygulama tarafından odak isteği gönderilmez.
+
 Yerleşim ağaçları çalışma alanlarında korunur. Floating, minimize veya fullscreen
 pencereler ağaçtan kalıcı silinmeden hesaplamanın dışında tutulur. Monitör
 çıkarıldığında pencereler ilk kalan monitöre taşınır; floating konumları görünür
@@ -77,6 +88,13 @@ içeriğinin üstünde giriş alan saydam bir dikdörtgen oluşturulmaz. Kenarl�
 çizimleri boyut veya görünüm değişiminde yenilenir. GPU yüzeyleri ara boyutlar için
 64 piksellik kapasite blokları halinde yeniden kullanılır. GPU bellek tüketimi
 henüz ölçülmedi; yüzey kapasitesi pencere kapanınca serbest bırakılır.
+
+Tek yüzeyin yeniden çizim bildirimi tüm monitörlerin çizimini geçersiz kılmaz.
+Pencere bölgesi yalnızca boyut/kenar payı değişiminde yeniden kurulur; renk veya
+odak değişimi bölgeyi yeniden oluşturmaz. Süsleme konumu ve Z sırası doğruysa
+yeni SetWindowPos çağrısı yapılmaz. Barın göster/gizle çağrıları da görünürlük
+değişimine bağlıdır. Bu azaltımların algılanan akıcılık ve performansa etkisi
+çalıştırma/ölçüm yapılmadan doğrulanmış sayılmaz.
 
 Bar blur'u yalnızca belgeli `DWMWA_SYSTEMBACKDROP_TYPE` çağrısı kabul edildiğinde
 etkinleşir. Eski Windows, kapalı saydamlık, yüksek karşıtlık veya uzak oturumda
