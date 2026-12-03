@@ -3,7 +3,6 @@ use hyprsill_core::{Config, EXAMPLE_CONFIG};
 use hyprsill_windows::{WM_SETTINGS, last_error, wide};
 use std::{
     fs,
-    mem::size_of,
     path::PathBuf,
     ptr::{null, null_mut},
 };
@@ -12,11 +11,7 @@ use windows_sys::Win32::{
     Foundation::*,
     Graphics::Gdi::*,
     System::LibraryLoader::GetModuleHandleW,
-    UI::{
-        Controls::{Dialogs::*, *},
-        Input::KeyboardAndMouse::*,
-        WindowsAndMessaging::*,
-    },
+    UI::{Controls::*, Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
 };
 
 const NAV: usize = 10;
@@ -38,6 +33,26 @@ const SCROLL_TO: usize = 9003;
 const SS_LEFT: u32 = 0;
 
 const PAGES: &[(&str, &str, &str)] = &[
+    (
+        "theme",
+        "Tema",
+        "Duvar kâğıdından renk üretin veya kişisel renklerinizi sabitleyin.",
+    ),
+    (
+        "motion",
+        "Hareket profilleri",
+        "Paneller, odak, çalışma alanı ve pencereler için ayrı süreler.",
+    ),
+    (
+        "input",
+        "Fare ve odak",
+        "Win+sol sürükleme, Win+sağ boyutlandırma ve isteğe bağlı fare odağı.",
+    ),
+    (
+        "dwindle",
+        "Dwindle",
+        "Dinamik bölme yönü ve imleç konumuna göre yeni pencere yerleşimi.",
+    ),
     (
         "general",
         "Yerleşim",
@@ -96,6 +111,7 @@ enum Kind {
     Lines,
     File,
     Color,
+    Curve,
 }
 #[derive(Clone, Copy)]
 struct Spec {
@@ -125,6 +141,30 @@ fn specs(page: &str) -> Vec<Spec> {
     use Kind::*;
     let layout = Choice(&["dwindle", "master-stack"]);
     match page {
+        "theme" => vec![
+            field("mode", "Renk kaynağı", Choice(&["wallpaper", "manual"])),
+            field("accent", "Yedek vurgu rengi", Color),
+            field("source_monitor", "Renk kaynağı monitör (boş: ilk)", Text),
+            field("radius", "Yüzey köşeleri (0–32)", Number),
+            field("panel_opacity", "Panel opaklığı (0.6–1)", Float),
+        ],
+        "motion" => vec![
+            field("panel_ms", "Panel süresi (ms)", Number),
+            field("focus_ms", "Odak süresi (ms)", Number),
+            field("workspace_ms", "Çalışma alanı süresi (ms)", Number),
+            field("window_ms", "Pencere süresi (ms)", Number),
+            field("reduced_motion", "Hareketi azalt", Bool),
+            field("curve", "Bezier (x1, y1, x2, y2)", Curve),
+        ],
+        "input" => vec![
+            field("mouse_bindings", "Win+fare etkileşimleri", Bool),
+            field("follow_mouse", "Fareyi izleyerek odakla", Bool),
+            field("focus_delay_ms", "Odak gecikmesi (0–1000 ms)", Number),
+        ],
+        "dwindle" => vec![
+            field("preserve_split", "Bölme yönlerini koru", Bool),
+            field("smart_split", "İmlece göre akıllı bölme", Bool),
+        ],
         "general" => vec![
             field("layout", "Yerleşim", layout),
             field("workspace_count", "Alan sayısı (1–32)", Number),
@@ -146,6 +186,8 @@ fn specs(page: &str) -> Vec<Spec> {
             field("fps", "Kare hızı hedefi (15–240)", Number),
         ],
         "bar" => vec![
+            field("floating", "Floating bar", Bool),
+            field("margin", "Dış kenar boşluğu (0–64)", Number),
             field("enabled", "Üst barı göster", Bool),
             field("height", "Yükseklik (16–96)", Number),
             field("font", "Yazı tipi", Text),
@@ -169,6 +211,11 @@ fn specs(page: &str) -> Vec<Spec> {
                     "close",
                     "reload",
                     "settings",
+                    "launcher",
+                    "controls",
+                    "overview",
+                    "toggle-special",
+                    "send-special",
                     "quit",
                 ]),
             ),
@@ -249,6 +296,9 @@ fn list_page(page: &str) -> bool {
 }
 
 unsafe extern "system" fn proc(hwnd: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    if let Some(result) = crate::style::message(hwnd, message, w, l) {
+        return result;
+    }
     let target = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as HWND;
     let post = |id: usize| {
         if !target.is_null() {
@@ -373,6 +423,15 @@ fn control(
     id: usize,
     font: HFONT,
 ) -> Result<HWND> {
+    let style = if class == "BUTTON" && style & 0xf == BS_PUSHBUTTON as u32 {
+        (style & !0xf) | BS_OWNERDRAW as u32
+    } else if class == "LISTBOX" {
+        style | LBS_OWNERDRAWFIXED as u32 | LBS_HASSTRINGS as u32
+    } else if class == "COMBOBOX" && style & 3 == CBS_DROPDOWNLIST as u32 {
+        style | CBS_OWNERDRAWFIXED as u32 | CBS_HASSTRINGS as u32
+    } else {
+        style
+    };
     let hwnd = unsafe {
         CreateWindowExW(
             if class == "Hyprsill.Settings.v1" {
@@ -485,6 +544,11 @@ impl Form {
             let v = value.get(spec.key);
             let value = match v {
                 Some(Value::String(s)) => s.clone(),
+                Some(Value::Array(a)) if matches!(spec.kind, Kind::Curve) => a
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join(", "),
                 Some(Value::Array(a)) => a
                     .iter()
                     .map(|v| v.as_str().unwrap_or(""))
@@ -651,6 +715,17 @@ impl Form {
                 continue;
             }
             let parsed = match widget.spec.kind {
+                Kind::Curve => Some(Value::Array(
+                    text.trim_matches(['[', ']'])
+                        .split([',', ' ', '\r', '\n'])
+                        .filter(|s| !s.is_empty())
+                        .map(|s| {
+                            s.parse::<f64>()
+                                .map(Value::Float)
+                                .context("Dört Bezier değeri girin")
+                        })
+                        .collect::<Result<Vec<_>>>()?,
+                )),
                 Kind::Bool => Some(Value::Boolean(
                     unsafe { SendMessageW(widget.input, BM_GETCHECK, 0, 0) }
                         == BST_CHECKED as isize,
@@ -722,66 +797,14 @@ impl Form {
     }
 
     fn browse(&self, index: usize, owner: HWND) {
-        let Some(widget) = self.widgets.get(index) else {
-            return;
-        };
-        unsafe {
-            if matches!(widget.spec.kind, Kind::Color) {
-                let mut custom = [0u32; 16];
-                let rgb = hyprsill_core::parse_color(&read(widget.input)).unwrap_or([0.0; 3]);
-                let mut chooser = CHOOSECOLORW {
-                    lStructSize: size_of::<CHOOSECOLORW>() as u32,
-                    hwndOwner: owner,
-                    rgbResult: (rgb[0] * 255.0) as u32
-                        | (((rgb[1] * 255.0) as u32) << 8)
-                        | (((rgb[2] * 255.0) as u32) << 16),
-                    lpCustColors: custom.as_mut_ptr(),
-                    Flags: CC_FULLOPEN | CC_RGBINIT,
-                    ..Default::default()
-                };
-                if ChooseColorW(&mut chooser) != 0 {
-                    let c = chooser.rgbResult;
-                    set_text(
-                        widget.input,
-                        &format!(
-                            "#{:02x}{:02x}{:02x}",
-                            c & 255,
-                            (c >> 8) & 255,
-                            (c >> 16) & 255
-                        ),
-                    );
-                }
-            } else {
-                let mut file = vec![0u16; 32768];
-                let filter: Vec<u16> = "Resim veya video\0*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.mp4;*.wmv;*.avi;*.mov;*.m4v\0Tüm dosyalar\0*.*\0\0".encode_utf16().collect();
-                let mut dialog = OPENFILENAMEW {
-                    lStructSize: size_of::<OPENFILENAMEW>() as u32,
-                    hwndOwner: owner,
-                    lpstrFilter: filter.as_ptr(),
-                    lpstrFile: file.as_mut_ptr(),
-                    nMaxFile: file.len() as u32,
-                    Flags: OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR | OFN_EXPLORER,
-                    ..Default::default()
-                };
-                if GetOpenFileNameW(&mut dialog) != 0 {
-                    let path = String::from_utf16_lossy(
-                        &file[..file.iter().position(|c| *c == 0).unwrap_or(file.len())],
-                    );
-                    if widget.spec.key == "images" {
-                        let old = read(widget.input);
-                        set_text(
-                            widget.input,
-                            &if old.is_empty() {
-                                path
-                            } else {
-                                format!("{old}\r\n{path}")
-                            },
-                        );
-                    } else {
-                        set_text(widget.input, &path);
-                    }
-                }
-            }
+        if let Some(widget) = self.widgets.get(index) {
+            crate::dialogs::open(
+                owner,
+                widget.input,
+                matches!(widget.spec.kind, Kind::Color),
+                widget.spec.key == "images",
+                read(widget.input),
+            );
         }
     }
 }
@@ -841,6 +864,9 @@ pub struct SettingsWindow {
 }
 
 impl SettingsWindow {
+    pub fn invalidate_theme(&self) {
+        crate::style::invalidate(self.hwnd);
+    }
     pub fn new(
         target: HWND,
         config: &Config,
@@ -913,6 +939,7 @@ impl SettingsWindow {
                 "create settings fonts"
             );
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, target as isize);
+            crate::style::dark_title(hwnd);
             let nav = control(
                 hwnd,
                 "LISTBOX",

@@ -1,4 +1,30 @@
 # Copy to %APPDATA%\hyprsill\config.toml. Values are logical pixels (96 DPI).
+schema_version = 3
+
+[theme]
+mode = "wallpaper"
+accent = "#8bb8ff"
+source_monitor = ""
+radius = 16
+panel_opacity = 0.96
+
+[motion]
+panel_ms = 160
+focus_ms = 100
+workspace_ms = 220
+window_ms = 180
+reduced_motion = false
+curve = [0.16, 1.0, 0.3, 1.0]
+
+[input]
+mouse_bindings = true
+follow_mouse = false
+focus_delay_ms = 80
+
+[dwindle]
+preserve_split = false
+smart_split = false
+
 [general]
 layout = "dwindle"
 workspace_count = 9
@@ -21,7 +47,9 @@ fps = 60
 
 [bar]
 enabled = true
-height = 30
+floating = true
+margin = 12
+height = 40
 font = "Segoe UI"
 font_size = 12.0
 
@@ -42,6 +70,22 @@ pause_on_battery = true
 [[bindings]]
 keys = "Win+Ctrl+S"
 command = "settings"
+
+[[bindings]]
+keys = "Win+R"
+command = "launcher"
+[[bindings]]
+keys = "Win+A"
+command = "controls"
+[[bindings]]
+keys = "Win+S"
+command = "toggle-special"
+[[bindings]]
+keys = "Win+Alt+S"
+command = "send-special"
+[[bindings]]
+keys = "Win+Ctrl+O"
+command = "overview"
 
 [[bindings]]
 keys = "Win+Left"

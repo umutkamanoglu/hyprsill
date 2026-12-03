@@ -1,5 +1,10 @@
 # Hyprsill mimarisi
 
+0.3 revizyonunun tema, panel, giriş, kare saati ve isteğe bağlı yakalama
+ayrıntıları [Masaüstü deneyimi](DESKTOP-EXPERIENCE.md) belgesindedir. Aşağıdaki
+temel katmanlar ve kurtarma yaklaşımı korunur; eski `WM_TIMER` animasyon yolu
+yerine olayla uyanan kare işçisi kullanılır.
+
 ## Katmanlar
 
 | Crate | Sorumluluk |

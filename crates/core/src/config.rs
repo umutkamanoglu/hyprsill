@@ -7,13 +7,21 @@ use std::{
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 
-use crate::{Direction, Layout, Wallpaper};
+use crate::{
+    Direction, DwindleSettings, InputSettings, Layout, MotionProfile, ThemeMode, ThemeSettings,
+    Wallpaper,
+};
 
 pub const EXAMPLE_CONFIG: &str = include_str!("../../../config/hyprsill.toml");
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
+    pub schema_version: u32,
+    pub theme: ThemeSettings,
+    pub motion: MotionProfile,
+    pub input: InputSettings,
+    pub dwindle: DwindleSettings,
     pub general: General,
     pub appearance: Appearance,
     pub animation: Animation,
@@ -27,6 +35,11 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
+            schema_version: 3,
+            theme: ThemeSettings::default(),
+            motion: MotionProfile::default(),
+            input: InputSettings::default(),
+            dwindle: DwindleSettings::default(),
             general: General::default(),
             appearance: Appearance::default(),
             animation: Animation::default(),
@@ -107,14 +120,18 @@ pub struct Bar {
     pub height: i32,
     pub font: String,
     pub font_size: f32,
+    pub floating: bool,
+    pub margin: i32,
 }
 impl Default for Bar {
     fn default() -> Self {
         Self {
             enabled: true,
-            height: 30,
+            height: 40,
             font: "Segoe UI".into(),
             font_size: 12.0,
+            floating: true,
+            margin: 12,
         }
     }
 }
@@ -141,6 +158,11 @@ pub enum Action {
     Close,
     Reload,
     Settings,
+    Launcher,
+    Controls,
+    ToggleSpecial,
+    SendSpecial,
+    Overview,
     Quit,
 }
 
@@ -206,6 +228,11 @@ impl Binding {
             "close" => Action::Close,
             "reload" => Action::Reload,
             "settings" => Action::Settings,
+            "launcher" => Action::Launcher,
+            "controls" => Action::Controls,
+            "toggle-special" => Action::ToggleSpecial,
+            "send-special" => Action::SendSpecial,
+            "overview" => Action::Overview,
             "quit" => Action::Quit,
             _ => bail!("unknown command: {}", self.command),
         })
@@ -233,7 +260,29 @@ pub struct WorkspaceConfig {
 
 impl Config {
     pub fn parse(text: &str) -> Result<Self> {
-        let config: Self = toml::from_str(text).context("parse config")?;
+        let tree: toml::Value = toml::from_str(text).context("parse config")?;
+        let mut config: Self = tree.clone().try_into().context("parse config")?;
+        ensure!(
+            config.schema_version <= 3,
+            "configuration is newer than this Hyprsill version"
+        );
+        if tree.get("theme").is_none() {
+            let old = Appearance::default();
+            if config.appearance.active_color != old.active_color
+                || config.appearance.background != old.background
+                || config.appearance.foreground != old.foreground
+                || config.appearance.inactive_color != old.inactive_color
+            {
+                config.theme.mode = ThemeMode::Manual;
+            }
+            if config.bar.height == 30 {
+                config.bar.height = 40;
+            }
+        }
+        if tree.get("motion").is_none() && config.animation.duration_ms != 160 {
+            config.motion.window_ms = config.animation.duration_ms;
+        }
+        config.schema_version = 3;
         config.validate()?;
         Ok(config)
     }
@@ -249,6 +298,16 @@ impl Config {
     }
 
     pub fn validate(&self) -> Result<()> {
+        self.theme.validate()?;
+        self.motion.validate()?;
+        ensure!(
+            self.input.focus_delay_ms <= 1000,
+            "input.focus_delay_ms must be 0..=1000"
+        );
+        ensure!(
+            (0..=64).contains(&self.bar.margin),
+            "bar.margin must be 0..=64"
+        );
         self.wallpaper.validate()?;
         ensure!(
             (1..=32).contains(&self.general.workspace_count),

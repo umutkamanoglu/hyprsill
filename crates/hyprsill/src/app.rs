@@ -6,7 +6,7 @@ use std::{
 
 use anyhow::{Context, Result, bail, ensure};
 use hyprsill_core::*;
-use hyprsill_render::{Renderer, Wallpapers};
+use hyprsill_render::{PanelAction, PanelKind, Renderer, Wallpapers};
 use hyprsill_ui::{SettingsRequest, SettingsWindow};
 use hyprsill_windows as platform;
 use platform::{
@@ -21,10 +21,23 @@ struct Transition {
     start: Instant,
     last_applied: Rect,
 }
+struct Gesture {
+    pending: Option<Rect>,
+    id: WindowId,
+    rect: Rect,
+    x: i32,
+    y: i32,
+    resize: bool,
+    left: bool,
+    top: bool,
+}
 
 pub struct App {
     // Keyboard and visual resources disappear before the journal restores foreign windows.
     keyboard: Option<Keyboard>,
+    pointer: platform::Pointer,
+    gesture: Option<Gesture>,
+    pending_focus: Option<WindowId>,
     settings: Option<SettingsWindow>,
     wallpapers: Wallpapers,
     renderer: Renderer,
@@ -35,13 +48,22 @@ pub struct App {
     target: HWND,
     hidden: BTreeSet<WindowId>,
     animations: BTreeMap<WindowId, Transition>,
-    animation_interval: Option<u32>,
     targets: BTreeMap<WindowId, Rect>,
     dragging: Option<WindowId>,
+    services: platform::DesktopServices,
+    frame_clock: platform::FrameClock,
+    icon_requests: BTreeSet<String>,
+    palette_key: String,
+    theme_seed: Option<[f32; 3]>,
+    special_origins: BTreeMap<WindowId, ManagedWindow>,
+    capture: Option<hyprsill_render::Capture>,
     quitting: bool,
 }
 
 impl App {
+    pub fn enable_capture(&mut self, enabled: bool) {
+        self.capture = enabled.then(|| hyprsill_render::Capture::new(self.target));
+    }
     pub fn new(
         target: HWND,
         config: Config,
@@ -60,6 +82,9 @@ impl App {
         )?;
         Ok(Self {
             keyboard: Some(keyboard),
+            pointer: platform::Pointer::new(target)?,
+            gesture: None,
+            pending_focus: None,
             settings: None,
             wallpapers,
             renderer,
@@ -70,20 +95,29 @@ impl App {
             target,
             hidden: BTreeSet::new(),
             animations: BTreeMap::new(),
-            animation_interval: None,
             targets: BTreeMap::new(),
             dragging: None,
+            services: platform::DesktopServices::new(target),
+            frame_clock: platform::FrameClock::new(target)?,
+            icon_requests: BTreeSet::new(),
+            palette_key: String::new(),
+            theme_seed: None,
+            special_origins: BTreeMap::new(),
+            capture: None,
             quitting: false,
         })
     }
 
     pub fn initialize(&mut self) -> Result<()> {
+        self.services.request(platform::ServiceJob::Catalog);
+        self.services.request(platform::ServiceJob::Status);
         self.refresh_monitors(true)?;
         for id in platform::enumerate_windows() {
             self.adopt(id);
         }
         self.foreground_changed(platform::foreground());
         self.reflow()?;
+        self.refresh_theme();
         unsafe {
             ensure!(
                 SetTimer(self.target, TIMER_CLOCK, 60_000, None) != 0,
@@ -163,7 +197,10 @@ impl App {
             }
         }
         let layout = self.config.layout_for(&window.monitor, window.workspace);
-        self.desktop.insert(window, layout);
+        let mut point = POINT::default();
+        let pointer = unsafe { GetCursorPos(&mut point) != 0 }.then_some((point.x, point.y));
+        self.desktop
+            .insert_at(window, layout, pointer, self.config.dwindle.smart_split);
     }
 
     fn remove(&mut self, id: WindowId, restore: bool) -> Result<()> {
@@ -173,7 +210,12 @@ impl App {
         if self.dragging == Some(id) {
             self.dragging = None;
         }
+        if self.gesture.as_ref().is_some_and(|g| g.id == id) {
+            self.gesture = None;
+            self.renderer.drop_hint(None)?;
+        }
         self.desktop.remove(id);
+        self.special_origins.remove(&id);
         if restore {
             self.journal.release(id)?;
         } else {
@@ -304,7 +346,7 @@ impl App {
         }
     }
 
-    fn desired_positions(&self) -> BTreeMap<WindowId, Rect> {
+    fn desired_positions(&mut self) -> BTreeMap<WindowId, Rect> {
         let mut output = BTreeMap::new();
         for monitor in &self.desktop.monitors {
             let area = self
@@ -314,7 +356,7 @@ impl App {
             let Some(ws) = self
                 .desktop
                 .workspaces
-                .get(&(monitor.name.clone(), monitor.active_workspace))
+                .get_mut(&(monitor.name.clone(), monitor.active_workspace))
             else {
                 continue;
             };
@@ -330,6 +372,11 @@ impl App {
                 .copied()
                 .collect();
             let gap = monitor.scale(self.config.general.gap_inner);
+            ws.tree.update_axes(
+                area,
+                gap,
+                self.config.dwindle.preserve_split || self.config.dwindle.smart_split,
+            );
             match ws.layout {
                 Layout::Dwindle => {
                     ws.tree
@@ -348,6 +395,14 @@ impl App {
                     }
                 }
             }
+        }
+        for window in self
+            .desktop
+            .windows
+            .values()
+            .filter(|w| w.workspace == 0 && self.desktop.visible(w) && !w.minimized)
+        {
+            output.insert(window.id, window.float_rect);
         }
         // Account for DWM's invisible resize margins when fitting tiled windows.
         for (id, target) in &mut output {
@@ -368,6 +423,15 @@ impl App {
     }
 
     fn reflow(&mut self) -> Result<()> {
+        self.pointer.configure(
+            &self.config.input,
+            self.desktop
+                .windows
+                .values()
+                .filter(|w| self.desktop.visible(w) && !w.minimized && !w.fullscreen)
+                .map(|w| w.id)
+                .collect(),
+        );
         let stale: Vec<_> = self
             .desktop
             .windows
@@ -421,7 +485,10 @@ impl App {
                 self.animations.remove(id);
                 continue;
             }
-            if self.config.animation.enabled && self.config.animation.duration_ms > 0 {
+            if self.config.animation.enabled
+                && !self.config.motion.reduced_motion
+                && self.config.motion.window_ms > 0
+            {
                 self.animations.insert(
                     *id,
                     Transition {
@@ -444,30 +511,34 @@ impl App {
     }
 
     fn update_animation_timer(&mut self) -> Result<()> {
-        let interval =
-            (!self.animations.is_empty()).then(|| (1000 / self.config.animation.fps).max(1));
-        if self.animation_interval == interval {
-            return Ok(());
-        }
-        unsafe {
-            if interval.is_none() {
-                KillTimer(self.target, TIMER_ANIMATION);
-            } else {
-                ensure!(
-                    SetTimer(self.target, TIMER_ANIMATION, interval.unwrap(), None) != 0,
-                    "cannot start animation timer"
-                );
-            }
-        }
-        self.animation_interval = interval;
+        let active = self.gesture.as_ref().is_some_and(|g| g.pending.is_some())
+            || !self.animations.is_empty()
+            || self.renderer.panels.animating(&self.config)
+            || self.renderer.needs_frame(&self.config);
+        self.frame_clock.configure(
+            active,
+            self.config.animation.fps,
+            self.desktop
+                .monitors
+                .iter()
+                .map(|m| m.name.clone())
+                .collect(),
+        );
         Ok(())
     }
 
     fn animate(&mut self) -> Result<()> {
-        if self.animations.is_empty() {
-            return self.update_animation_timer();
+        if let Some(g) = &mut self.gesture {
+            if let Some(position) = g.pending.take() {
+                platform::place_windows(&[(g.id, position)])?;
+            }
         }
-        let duration = self.config.animation.duration_ms.max(1) as f32;
+        if let Some((id, restore)) = self.renderer.panels.advance(&self.config) {
+            if restore && platform::exists(id) {
+                platform::focus(id);
+            }
+        }
+        let duration = self.config.motion.window_ms.max(1) as f32;
         let mut finished = Vec::new();
         let mut positions = Vec::new();
         for (id, transition) in &mut self.animations {
@@ -476,7 +547,7 @@ impl App {
                 continue;
             }
             let t = (transition.start.elapsed().as_secs_f32() * 1000.0 / duration).min(1.0);
-            let eased = 1.0 - (1.0 - t).powi(3);
+            let eased = self.config.motion.ease(t);
             let position = transition.from.lerp(transition.to, eased);
             if position != transition.last_applied {
                 positions.push((*id, position));
@@ -491,9 +562,7 @@ impl App {
             self.animations.remove(&id);
         }
         self.update_animation_timer()?;
-        if !positions.is_empty() {
-            self.renderer.paint(&self.desktop, &self.config)?;
-        }
+        self.renderer.paint(&self.desktop, &self.config)?;
         Ok(())
     }
 
@@ -557,9 +626,484 @@ impl App {
         }
     }
 
+    fn pointer_events(&mut self) -> Result<()> {
+        for event in self.pointer.drain() {
+            match event {
+                platform::PointerEvent::Begin { id, x, y, resize } => {
+                    if self.renderer.panels.visible() || self.settings.is_some() {
+                        continue;
+                    }
+                    if let Some(rect) = platform::rect(id) {
+                        platform::suppress_start_menu();
+                        self.animations.remove(&id);
+                        self.dragging = Some(id);
+                        self.request_focus(id);
+                        self.gesture = Some(Gesture {
+                            pending: None,
+                            id,
+                            rect,
+                            x,
+                            y,
+                            resize,
+                            left: x < rect.x + rect.width / 2,
+                            top: y < rect.y + rect.height / 2,
+                        });
+                    }
+                }
+                platform::PointerEvent::Move { x, y } => {
+                    if let Some(g) = &mut self.gesture {
+                        let dx = x - g.x;
+                        let dy = y - g.y;
+                        let mut rect = g.rect;
+                        if g.resize {
+                            if g.left {
+                                let width = (rect.width - dx).max(160);
+                                rect.x += rect.width - width;
+                                rect.width = width;
+                            } else {
+                                rect.width = (rect.width + dx).max(160);
+                            }
+                            if g.top {
+                                let height = (rect.height - dy).max(100);
+                                rect.y += rect.height - height;
+                                rect.height = height;
+                            } else {
+                                rect.height = (rect.height + dy).max(100);
+                            }
+                        } else {
+                            rect.x += dx;
+                            rect.y += dy;
+                        }
+                        g.pending = Some(rect);
+                        let hint = if !g.resize {
+                            self.desktop
+                                .windows
+                                .values()
+                                .filter(|w| w.id != g.id && self.desktop.visible(w) && !w.floating)
+                                .find_map(|w| {
+                                    self.targets
+                                        .get(&w.id)
+                                        .filter(|r| {
+                                            x >= r.x
+                                                && x < r.x + r.width
+                                                && y >= r.y
+                                                && y < r.y + r.height
+                                        })
+                                        .copied()
+                                })
+                        } else {
+                            None
+                        };
+                        self.renderer.drop_hint(hint)?;
+                    }
+                }
+                platform::PointerEvent::End { x, y } => {
+                    if let Some(g) = self.gesture.take() {
+                        if let Some(position) = g.pending {
+                            platform::place_windows(&[(g.id, position)])?;
+                        }
+                        self.dragging = None;
+                        self.renderer.drop_hint(None)?;
+                        if let Some(w) = self.desktop.windows.get(&g.id).cloned() {
+                            if w.floating || g.resize {
+                                if let Some(window) = self.desktop.windows.get_mut(&g.id) {
+                                    window.floating = true;
+                                    window.float_rect = platform::rect(g.id).unwrap_or(g.rect);
+                                }
+                            } else if let Some(other) = self
+                                .desktop
+                                .windows
+                                .values()
+                                .find(|w| {
+                                    w.id != g.id
+                                        && self.desktop.visible(w)
+                                        && !w.floating
+                                        && self.targets.get(&w.id).is_some_and(|r| {
+                                            x >= r.x
+                                                && x < r.x + r.width
+                                                && y >= r.y
+                                                && y < r.y + r.height
+                                        })
+                                })
+                                .cloned()
+                            {
+                                if w.monitor == other.monitor && w.workspace == other.workspace {
+                                    if let Some(ws) = self
+                                        .desktop
+                                        .workspaces
+                                        .get_mut(&(w.monitor.clone(), w.workspace))
+                                    {
+                                        ws.tree.swap(g.id, other.id);
+                                        let a = ws.order.iter().position(|id| *id == g.id);
+                                        let b = ws.order.iter().position(|id| *id == other.id);
+                                        if let (Some(a), Some(b)) = (a, b) {
+                                            ws.order.swap(a, b);
+                                        }
+                                    }
+                                } else {
+                                    self.relocate(g.id, other.monitor, other.workspace);
+                                }
+                            } else if let Some(m) = self
+                                .desktop
+                                .monitors
+                                .iter()
+                                .find(|m| {
+                                    x >= m.bounds.x
+                                        && x < m.bounds.x + m.bounds.width
+                                        && y >= m.bounds.y
+                                        && y < m.bounds.y + m.bounds.height
+                                })
+                                .cloned()
+                            {
+                                if m.name != w.monitor {
+                                    self.relocate(g.id, m.name, m.active_workspace);
+                                }
+                            }
+                        }
+                        self.targets.remove(&g.id);
+                        self.reflow()?;
+                    }
+                }
+                platform::PointerEvent::Hover(id) => {
+                    self.pending_focus = None;
+                    unsafe {
+                        KillTimer(self.target, platform::TIMER_FOCUS);
+                    }
+                    if self.config.input.follow_mouse
+                        && self.gesture.is_none()
+                        && !self.renderer.panels.visible()
+                        && self.settings.is_none()
+                        && self
+                            .desktop
+                            .windows
+                            .get(&id)
+                            .is_some_and(|w| self.desktop.visible(w) && !w.minimized)
+                        && self.desktop.focused != Some(id)
+                    {
+                        self.pending_focus = Some(id);
+                        unsafe {
+                            SetTimer(
+                                self.target,
+                                platform::TIMER_FOCUS,
+                                self.config.input.focus_delay_ms.max(1),
+                                None,
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn refresh_theme(&mut self) {
+        let monitor = self
+            .desktop
+            .monitors
+            .iter()
+            .find(|m| m.name == self.config.theme.source_monitor)
+            .or(self.desktop.monitors.first());
+        let source = monitor.map(|m| self.config.wallpaper.source(&m.name));
+        let path = if self.config.wallpaper.enabled {
+            monitor
+                .and_then(|m| self.wallpapers.palette_path(&m.name))
+                .or_else(|| {
+                    source.as_ref().map(|s| {
+                        if s.mode == WallpaperMode::Slideshow {
+                            s.images.first().cloned().unwrap_or_default()
+                        } else {
+                            s.path.clone()
+                        }
+                    })
+                })
+                .unwrap_or_default()
+        } else {
+            platform::desktop_wallpaper().unwrap_or_default()
+        };
+        let key = format!(
+            "palette:{path}:{}",
+            source.as_ref().map(|s| s.color.as_str()).unwrap_or("")
+        );
+        if key != self.palette_key {
+            self.palette_key = key.clone();
+            self.theme_seed = source.as_ref().and_then(|s| parse_color(&s.color).ok());
+            if !path.is_empty() {
+                let path = if std::path::Path::new(&path).is_absolute() {
+                    PathBuf::from(path)
+                } else {
+                    self.config_path
+                        .parent()
+                        .unwrap_or(std::path::Path::new("."))
+                        .join(path)
+                };
+                self.services.request(platform::ServiceJob::Asset {
+                    key,
+                    path: path.to_string_lossy().into_owned(),
+                    thumbnail: true,
+                });
+            }
+        }
+        self.renderer.set_theme(&self.config, self.theme_seed);
+        hyprsill_ui::set_theme(self.renderer.theme.clone());
+        if let Some(settings) = &self.settings {
+            settings.invalidate_theme();
+        }
+    }
+
+    fn open_panel(&mut self, kind: PanelKind) -> Result<()> {
+        if let Some(capture) = &mut self.capture {
+            capture.close();
+        }
+        let Some(monitor) = self
+            .desktop
+            .monitors
+            .iter()
+            .find(|m| m.name == self.desktop.active_monitor)
+            .or(self.desktop.monitors.first())
+            .cloned()
+        else {
+            return Ok(());
+        };
+        self.services.request(platform::ServiceJob::Status);
+        self.renderer.panels.open(
+            kind,
+            &self.renderer.gpu,
+            self.target,
+            &monitor,
+            &self.desktop,
+            &self.config,
+        )?;
+        self.renderer.panels.capture_notice = if kind == PanelKind::Overview {
+            if let Some(capture) = &mut self.capture {
+                let ids: Vec<_> = self
+                    .desktop
+                    .windows
+                    .values()
+                    .filter(|w| !w.minimized)
+                    .map(|w| w.id)
+                    .take(6)
+                    .collect();
+                match capture.open(&self.renderer.gpu, &ids) {
+                    Ok(()) => "Deneysel canlı önizleme • Windows yakalama göstergesi açık".into(),
+                    Err(error) => format!("Önizleme kullanılamıyor: {error}"),
+                }
+            } else {
+                "Canlı önizleme için --experimental-capture ile başlatın".into()
+            }
+        } else {
+            String::new()
+        };
+        self.renderer.panels.capture_dirty();
+        self.renderer
+            .panels
+            .paint(&self.renderer.gpu, &self.config)?;
+        self.panel_assets();
+        unsafe {
+            SetTimer(self.target, platform::TIMER_STATUS, 2000, None);
+        }
+        self.update_animation_timer()
+    }
+
+    fn panel_assets(&mut self) {
+        for (key, path) in self.renderer.panels.requested_icons() {
+            if self.icon_requests.insert(key.clone()) {
+                self.services.request(platform::ServiceJob::Asset {
+                    key,
+                    path,
+                    thumbnail: false,
+                });
+            }
+        }
+    }
+
+    fn services_result(&mut self) -> Result<()> {
+        for result in self.services.drain() {
+            match result {
+                platform::ServiceResult::Catalog(entries) => {
+                    self.renderer.panels.set_catalog(entries)
+                }
+                platform::ServiceResult::Status(status) => self.renderer.panels.set_status(status),
+                platform::ServiceResult::Asset { key, image } => {
+                    self.icon_requests.remove(&key);
+                    if key == self.palette_key {
+                        self.theme_seed = platform::palette_seed(&image);
+                        self.renderer.set_theme(&self.config, self.theme_seed);
+                        hyprsill_ui::set_theme(self.renderer.theme.clone());
+                        if let Some(settings) = &self.settings {
+                            settings.invalidate_theme();
+                        }
+                    } else if !key.starts_with("palette:") {
+                        self.renderer
+                            .panels
+                            .set_icon(&self.renderer.gpu, key, &image)?;
+                    }
+                }
+                platform::ServiceResult::Launched(id) => self.renderer.panels.record(id),
+                platform::ServiceResult::Error(error) => self.renderer.panels.notice(error),
+            }
+        }
+        self.renderer.paint(&self.desktop, &self.config)?;
+        self.panel_assets();
+        Ok(())
+    }
+
+    fn panel_event(&mut self, sender: HWND, encoded: u64) -> Result<()> {
+        let action = self.renderer.panels.event(sender, encoded);
+        match action {
+            PanelAction::Close => {
+                let restore = !self.renderer.panels.lost_focus();
+                self.renderer
+                    .panels
+                    .close(&self.renderer.gpu, &self.config, restore)?;
+            }
+            PanelAction::Launch(entry) => {
+                self.services.request(platform::ServiceJob::Launch(entry));
+                self.renderer
+                    .panels
+                    .close(&self.renderer.gpu, &self.config, false)?;
+            }
+            PanelAction::Focus(id) => {
+                self.renderer
+                    .panels
+                    .close(&self.renderer.gpu, &self.config, false)?;
+                if let Some(w) = self.desktop.windows.get(&id).cloned() {
+                    if w.workspace == 0 {
+                        self.desktop.special_monitor = Some(w.monitor.clone());
+                        self.reflow()?;
+                        self.request_focus(id);
+                    } else {
+                        self.activate_workspace(&w.monitor, w.workspace, Some(id))?;
+                    }
+                }
+            }
+            PanelAction::Settings => {
+                self.renderer
+                    .panels
+                    .close(&self.renderer.gpu, &self.config, false)?;
+                self.open_settings()?;
+            }
+            PanelAction::Volume(value) => {
+                self.services.request(platform::ServiceJob::Volume(value))
+            }
+            PanelAction::Mute(value) => self.services.request(platform::ServiceJob::Mute(value)),
+            PanelAction::Wallpaper => {
+                self.config.wallpaper.paused = !self.config.wallpaper.paused;
+                self.wallpapers
+                    .tick(&self.desktop, &self.config.wallpaper)?;
+                self.renderer.panels.capture_dirty();
+            }
+            _ => {}
+        }
+        self.renderer.paint(&self.desktop, &self.config)?;
+        self.panel_assets();
+        self.update_animation_timer()
+    }
+
+    fn toggle_special(&mut self) -> Result<()> {
+        if self.desktop.special_monitor.is_some() {
+            self.desktop.special_monitor = None;
+        } else {
+            let name = self.desktop.active_monitor.clone();
+            let ids: Vec<_> = self
+                .desktop
+                .windows
+                .values()
+                .filter(|w| w.workspace == 0)
+                .map(|w| w.id)
+                .collect();
+            for id in ids {
+                self.relocate(id, name.clone(), 0);
+            }
+            self.desktop.special_monitor = Some(name);
+        }
+        self.reflow()?;
+        if let Some(id) = self
+            .desktop
+            .windows
+            .values()
+            .find(|w| w.workspace == 0 && self.desktop.visible(w))
+            .map(|w| w.id)
+        {
+            self.request_focus(id);
+        } else if let Some(monitor) = self
+            .desktop
+            .monitors
+            .iter()
+            .find(|m| m.name == self.desktop.active_monitor)
+            .cloned()
+        {
+            self.activate_workspace(&monitor.name, monitor.active_workspace, None)?;
+        }
+        Ok(())
+    }
+
+    fn send_special(&mut self) -> Result<()> {
+        let Some(id) = self.desktop.focused else {
+            return Ok(());
+        };
+        let Some(window) = self.desktop.windows.get(&id).cloned() else {
+            return Ok(());
+        };
+        if window.workspace == 0 {
+            if let Some(saved) = self.special_origins.remove(&id) {
+                let monitor = if self
+                    .desktop
+                    .monitors
+                    .iter()
+                    .any(|m| m.name == saved.monitor)
+                {
+                    saved.monitor.clone()
+                } else {
+                    self.desktop.active_monitor.clone()
+                };
+                self.relocate(
+                    id,
+                    monitor,
+                    saved
+                        .workspace
+                        .min(self.config.general.workspace_count)
+                        .max(1),
+                );
+                if let Some(w) = self.desktop.windows.get_mut(&id) {
+                    w.floating = saved.floating;
+                    w.fullscreen = saved.fullscreen;
+                    w.float_rect = saved.float_rect;
+                }
+            }
+        } else {
+            self.special_origins.insert(id, window.clone());
+            self.relocate(id, window.monitor.clone(), 0);
+            if let Some(monitor) = self
+                .desktop
+                .monitors
+                .iter()
+                .find(|m| m.name == window.monitor)
+            {
+                let area = self.renderer.layout_area(monitor);
+                if let Some(w) = self.desktop.windows.get_mut(&id) {
+                    w.floating = true;
+                    w.fullscreen = false;
+                    w.float_rect = Rect {
+                        x: area.x + area.width / 8,
+                        y: area.y + area.height / 8,
+                        width: area.width * 3 / 4,
+                        height: area.height * 3 / 4,
+                    };
+                }
+            }
+            self.desktop.special_monitor = Some(window.monitor);
+        }
+        self.reflow()
+    }
+
     fn action(&mut self, action: Action) -> Result<()> {
         let focused = self.desktop.focused;
         match action {
+            Action::Launcher => return self.open_panel(PanelKind::Launcher),
+            Action::Controls => return self.open_panel(PanelKind::Controls),
+            Action::Overview => return self.open_panel(PanelKind::Overview),
+            Action::ToggleSpecial => return self.toggle_special(),
+            Action::SendSpecial => return self.send_special(),
             Action::Quit => {
                 self.quitting = true;
                 return Ok(());
@@ -762,6 +1306,7 @@ impl App {
             }
         }
         self.config = config;
+        self.refresh_theme();
         self.wallpapers.invalidate();
         for ((monitor, index), ws) in &mut self.desktop.workspaces {
             ws.layout = self.config.layout_for(monitor, *index);
@@ -1030,6 +1575,53 @@ impl App {
                 continue;
             }
             let result = match message.message {
+                platform::WM_CAPTURE => {
+                    if self.renderer.panels.visible() {
+                        if let Some(capture) = &mut self.capture {
+                            for (id, image) in capture.frames(&self.renderer.gpu, message.wParam) {
+                                self.renderer.panels.previews.insert(id, image);
+                            }
+                            self.renderer.panels.capture_dirty();
+                            self.renderer
+                                .panels
+                                .paint(&self.renderer.gpu, &self.config)?;
+                        }
+                    }
+                    Ok(())
+                }
+                platform::WM_DIALOG_RESULT => {
+                    hyprsill_ui::complete_dialogs();
+                    Ok(())
+                }
+                platform::WM_POINTER => self.pointer_events(),
+                WM_TIMER if message.wParam == platform::TIMER_FOCUS => {
+                    unsafe {
+                        KillTimer(self.target, platform::TIMER_FOCUS);
+                    }
+                    if let Some(id) = self.pending_focus.take() {
+                        self.request_focus(id);
+                        self.renderer.paint(&self.desktop, &self.config)?;
+                    }
+                    Ok(())
+                }
+                platform::WM_SERVICE => self.services_result(),
+                platform::WM_PANEL => {
+                    self.panel_event(message.wParam as HWND, message.lParam as u64)
+                }
+                platform::WM_FRAME => {
+                    self.frame_clock.acknowledge();
+                    self.animate()
+                }
+                WM_TIMER if message.wParam == platform::TIMER_STATUS => {
+                    if self.renderer.panels.visible() {
+                        self.services.request(platform::ServiceJob::Status);
+                    } else {
+                        unsafe {
+                            KillTimer(self.target, platform::TIMER_STATUS);
+                        }
+                    }
+                    Ok(())
+                }
                 platform::WM_OPEN_SETTINGS => {
                     if let Err(error) = self.open_settings() {
                         eprintln!("Settings: {error:#}");
@@ -1047,7 +1639,10 @@ impl App {
                     self.wallpaper_timer()
                 }
                 WM_TIMER if message.wParam == platform::TIMER_WALLPAPER => {
-                    self.wallpapers.tick(&self.desktop, &self.config.wallpaper)
+                    self.wallpapers
+                        .tick(&self.desktop, &self.config.wallpaper)?;
+                    self.refresh_theme();
+                    self.renderer.paint(&self.desktop, &self.config)
                 }
                 WM_EVENT => self.event(message.wParam as u32, window_id(message.lParam as HWND)),
                 WM_ACTION | WM_HOTKEY => {
@@ -1084,7 +1679,9 @@ impl App {
                 }
                 WM_DISPLAYCHANGE | WM_SETTINGCHANGE | platform::WM_MONITORS => {
                     self.animations.clear();
-                    self.refresh_monitors(true).and_then(|_| self.reflow())
+                    self.refresh_monitors(true)?;
+                    self.refresh_theme();
+                    self.reflow()
                 }
                 WM_SURFACE => {
                     if message.wParam == usize::MAX {
@@ -1092,6 +1689,31 @@ impl App {
                         self.renderer.paint(&self.desktop, &self.config)
                     } else if message.wParam == usize::MAX - 1 {
                         self.refresh_monitors(true).and_then(|_| self.reflow())
+                    } else if matches!(message.wParam,v if v==usize::MAX-2||v==usize::MAX-3) {
+                        if let Some(name) = self.renderer.bar_monitor(message.lParam as HWND) {
+                            if let Some(m) = self.desktop.monitors.iter().find(|m| m.name == name) {
+                                let count = self.config.general.workspace_count;
+                                let index = if message.wParam == usize::MAX - 2 {
+                                    if m.active_workspace == 1 {
+                                        count
+                                    } else {
+                                        m.active_workspace - 1
+                                    }
+                                } else {
+                                    m.active_workspace % count + 1
+                                };
+                                self.switch_workspace(&name, index)?;
+                            }
+                        }
+                        Ok(())
+                    } else if let Some(kind) = self
+                        .renderer
+                        .bar_panel(message.lParam as HWND, message.wParam)
+                    {
+                        if let Some(name) = self.renderer.bar_monitor(message.lParam as HWND) {
+                            self.desktop.active_monitor = name;
+                        }
+                        self.open_panel(kind)
                     } else if let Some((monitor, index)) = self.renderer.clicked_workspace(
                         message.lParam as HWND,
                         message.wParam,
@@ -1111,6 +1733,12 @@ impl App {
                 }
             };
             self.wallpaper_errors();
+            if !self.renderer.panels.visible() {
+                if let Some(capture) = &mut self.capture {
+                    capture.close();
+                }
+            }
+            self.update_animation_timer()?;
             if let Err(error) = result {
                 // Platform/render failures stop management and trigger journal restoration;
                 // malformed config and failed user commands are handled at their boundaries.
@@ -1123,11 +1751,18 @@ impl App {
 
 impl Drop for App {
     fn drop(&mut self) {
+        if let Some(capture) = &mut self.capture {
+            capture.close();
+        }
+        self.frame_clock
+            .configure(false, self.config.animation.fps, Vec::new());
         unsafe {
             KillTimer(self.target, TIMER_ANIMATION);
             KillTimer(self.target, TIMER_CONFIG);
             KillTimer(self.target, TIMER_CLOCK);
             KillTimer(self.target, platform::TIMER_WALLPAPER);
+            KillTimer(self.target, platform::TIMER_FOCUS);
+            KillTimer(self.target, platform::TIMER_STATUS);
         }
     }
 }

@@ -326,6 +326,19 @@ impl Wallpapers {
     pub fn enabled(&self) -> bool {
         !self.backgrounds.is_empty()
     }
+    pub fn palette_path(&self, monitor: &str) -> Option<String> {
+        let background = self.backgrounds.get(monitor)?;
+        let path = if background.source.mode == WallpaperMode::Slideshow {
+            background.source.images.get(background.slide)?
+        } else {
+            &background.source.path
+        };
+        (!path.is_empty()).then(|| {
+            resolve(&self.directory, path)
+                .to_string_lossy()
+                .into_owned()
+        })
+    }
     pub fn needs_timer(&self) -> bool {
         self.backgrounds.values().any(|b| {
             b.video.is_some()

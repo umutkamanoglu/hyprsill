@@ -14,6 +14,7 @@ fn start() -> anyhow::Result<()> {
     let mut config = None;
     let mut recover_only = false;
     let mut settings_requested = false;
+    let mut experimental_capture = false;
     let mut args = std::env::args_os().skip(1);
     while let Some(arg) = args.next() {
         if arg == "--config" {
@@ -24,9 +25,11 @@ fn start() -> anyhow::Result<()> {
             recover_only = true;
         } else if arg == "--settings" {
             settings_requested = true;
+        } else if arg == "--experimental-capture" {
+            experimental_capture = true;
         } else if arg == "--help" || arg == "-h" {
             println!(
-                "hyprsill [--config PATH] [--settings | --recover]\n\nRust window manager for Windows 10 1507+ and Windows 11 x64.\nDefault config: %APPDATA%\\hyprsill\\config.toml\n--settings opens settings in the running instance, or starts Hyprsill with settings.\n--recover restores windows from a previous interrupted session and exits.\nRight-click the bar to open settings. Default exit shortcut: Win+Ctrl+Escape."
+                "hyprsill [--config PATH] [--settings | --recover] [--experimental-capture]\n\nRust window manager for Windows 10 1507+ and Windows 11 x64.\nDefault config: %APPDATA%\\hyprsill\\config.toml\n--settings opens settings in the running instance, or starts Hyprsill with settings.\n--experimental-capture enables optional live window previews (Windows capture indicator remains visible).\n--recover restores windows from a previous interrupted session and exits.\nRight-click the bar to open settings. Default exit shortcut: Win+Ctrl+Escape."
             );
             return Ok(());
         } else {
@@ -85,6 +88,7 @@ fn start() -> anyhow::Result<()> {
     let control = ControlWindow::new()?;
     let _console = ConsoleControl::new(control.hwnd)?;
     let mut app = app::App::new(control.hwnd, config, path.clone(), journal)?;
+    app.enable_capture(experimental_capture);
     let _hooks = EventHooks::new(control.hwnd)?;
     let _watcher = ConfigWatcher::new(
         path.parent().context("config path has no parent")?,

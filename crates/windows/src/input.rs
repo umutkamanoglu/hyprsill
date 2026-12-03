@@ -167,6 +167,21 @@ pub fn validate_bindings(bindings: &[Binding]) -> Result<Vec<Chord>> {
         .collect()
 }
 
+pub fn suppress_start_menu() {
+    unsafe {
+        if GetAsyncKeyState(VK_CONTROL as i32) < 0 {
+            return;
+        }
+        let mut inputs: [INPUT; 2] = std::mem::zeroed();
+        for input in &mut inputs {
+            input.r#type = INPUT_KEYBOARD;
+            input.Anonymous.ki.wVk = VK_CONTROL;
+        }
+        inputs[1].Anonymous.ki.dwFlags = KEYEVENTF_KEYUP;
+        SendInput(2, inputs.as_ptr(), std::mem::size_of::<INPUT>() as i32);
+    }
+}
+
 pub struct Keyboard {
     target: HWND,
     registered: Vec<i32>,

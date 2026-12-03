@@ -2,7 +2,11 @@
 
 Rust ile geliştirilen, Hyprland'dan esinlenen Windows pencere yöneticisi.
 Nihai hedef Explorer yerine kullanılabilen bir masaüstü kabuğu; mevcut sürüm
-Explorer yanında çalışmak üzere hazırlanmış **0.2.0 geliştirme prototipidir**.
+Explorer yanında çalışmak üzere hazırlanmış **0.3.0 geliştirme prototipidir**.
+
+Bu sürüm ortak wallpaper teması, floating bar, launcher, hızlı kontroller,
+scratchpad ve fare etkileşimleri ekler. [Yeni masaüstü deneyimi, ayar geçişi ve
+deneysel önizleme](docs/DESKTOP-EXPERIENCE.md) ayrıntıları açıklar.
 
 ## Mevcut kapsam
 
@@ -18,6 +22,12 @@ Explorer yanında çalışmak üzere hazırlanmış **0.2.0 geliştirme prototip
 - Yerel Windows ayarlar arayüzü; bütün seçenekler için formlar, kayıt listeleri,
   dosya/renk seçiciler, geçici uygulama, kaydetme ve geri alma.
 - Monitör başına düz renk, resim, slayt gösterisi ve Media Foundation video arka planı.
+- Ortak koyu tema; wallpaper'dan örneklenen veya elle sabitlenen renkler.
+- Uygulama/açık pencere araması, ikonlar, klavye seçimi ve son kullanılanlar.
+- Ses/sessiz, ağ, pil, wallpaper ve ayarlar için hızlı kontrol paneli.
+- Win+fare taşıma/boyutlandırma, bırakma göstergesi, isteğe bağlı fare odağı.
+- Scratchpad ve yalnızca açık CLI tercihiyle Windows Graphics Capture önizlemeleri.
+- Ayrı hareket profilleri, Dwindle bölme seçenekleri ve olayla uyanan kare işçisi.
 
 **Doğrulama durumu:** Kod derleme kontrolünden geçirildi. Kullanıcı sınırlı bir
 denemede bazı kısayolların çalıştığını bildirdi. Geliştirici tarafından test,
@@ -56,6 +66,7 @@ kullanıcı izin verene kadar geliştirici tarafından çalıştırılmayacaktı
 .\target\release\hyprsill.exe --config C:\path\config.toml
 .\target\release\hyprsill.exe --recover
 .\target\release\hyprsill.exe --settings
+.\target\release\hyprsill.exe --experimental-capture
 ```
 
 İlk başlangıçta `%APPDATA%\hyprsill\config.toml` yoksa örnek ayarlar oluşturulur.

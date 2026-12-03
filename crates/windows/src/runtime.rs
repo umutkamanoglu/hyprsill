@@ -24,6 +24,14 @@ pub const WM_OPEN_SETTINGS: u32 = WM_APP + 6;
 pub const WM_SETTINGS: u32 = WM_APP + 7;
 pub const WM_WALLPAPER: u32 = WM_APP + 8;
 pub const TIMER_WALLPAPER: usize = 4;
+pub const WM_SERVICE: u32 = WM_APP + 9;
+pub const WM_PANEL: u32 = WM_APP + 10;
+pub const WM_FRAME: u32 = WM_APP + 11;
+pub const WM_POINTER: u32 = WM_APP + 12;
+pub const WM_CAPTURE: u32 = WM_APP + 13;
+pub const WM_DIALOG_RESULT: u32 = WM_APP + 14;
+pub const TIMER_FOCUS: usize = 5;
+pub const TIMER_STATUS: usize = 6;
 pub const TIMER_ANIMATION: usize = 1;
 pub const TIMER_CONFIG: usize = 2;
 pub const TIMER_CLOCK: usize = 3;
@@ -151,7 +159,7 @@ impl ControlWindow {
     pub fn new() -> Result<Self> {
         unsafe extern "system" fn proc(hwnd: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT {
             match message {
-                WM_EVENT..=WM_WALLPAPER | WM_TIMER | WM_HOTKEY => {
+                WM_EVENT..=WM_DIALOG_RESULT | WM_TIMER | WM_HOTKEY => {
                     defer_message(hwnd, message, w, l);
                     0
                 }

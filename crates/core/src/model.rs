@@ -100,6 +100,7 @@ pub struct Desktop {
     pub workspaces: BTreeMap<(String, u8), Workspace>,
     pub focused: Option<WindowId>,
     pub active_monitor: String,
+    pub special_monitor: Option<String>,
 }
 
 impl Desktop {
@@ -110,6 +111,15 @@ impl Desktop {
     }
 
     pub fn insert(&mut self, window: ManagedWindow, layout: Layout) {
+        self.insert_at(window, layout, None, false);
+    }
+    pub fn insert_at(
+        &mut self,
+        window: ManagedWindow,
+        layout: Layout,
+        pointer: Option<(i32, i32)>,
+        smart: bool,
+    ) {
         let area = self
             .monitors
             .iter()
@@ -119,7 +129,7 @@ impl Desktop {
         let focused = self.focused;
         let ws = self.workspace_mut(&window.monitor, window.workspace, layout);
         ws.order.push(window.id);
-        ws.tree.insert(focused, window.id, area);
+        ws.tree.insert_at(focused, window.id, area, pointer, smart);
         self.windows.insert(window.id, window);
     }
 
@@ -139,6 +149,9 @@ impl Desktop {
     }
 
     pub fn visible(&self, window: &ManagedWindow) -> bool {
+        if window.workspace == 0 {
+            return self.special_monitor.as_ref() == Some(&window.monitor);
+        }
         self.monitors
             .iter()
             .any(|m| m.name == window.monitor && m.active_workspace == window.workspace)

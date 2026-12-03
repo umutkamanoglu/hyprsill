@@ -35,14 +35,35 @@ impl SplitTree {
     }
 
     pub fn insert(&mut self, focused: Option<WindowId>, id: WindowId, area: Rect) {
+        self.insert_at(focused, id, area, None, false);
+    }
+
+    pub fn insert_at(
+        &mut self,
+        focused: Option<WindowId>,
+        id: WindowId,
+        area: Rect,
+        pointer: Option<(i32, i32)>,
+        smart: bool,
+    ) {
         match self {
             Self::Empty => *self = Self::Leaf(id),
             Self::Leaf(old) => {
+                let mut vertical = area.width >= area.height;
+                let mut before = false;
+                if smart {
+                    if let Some((x, y)) = pointer {
+                        let nx = (x - area.x) as f32 / area.width.max(1) as f32 - 0.5;
+                        let ny = (y - area.y) as f32 / area.height.max(1) as f32 - 0.5;
+                        vertical = nx.abs() >= ny.abs();
+                        before = if vertical { nx < 0.0 } else { ny < 0.0 };
+                    }
+                }
                 *self = Self::Split {
-                    vertical: area.width >= area.height,
+                    vertical,
                     ratio: 0.5,
-                    first: Box::new(Self::Leaf(*old)),
-                    second: Box::new(Self::Leaf(id)),
+                    first: Box::new(Self::Leaf(if before { id } else { *old })),
+                    second: Box::new(Self::Leaf(if before { *old } else { id })),
                 }
             }
             Self::Split {
@@ -53,11 +74,28 @@ impl SplitTree {
             } => {
                 let (a, b) = split(area, *vertical, *ratio, 0);
                 if focused.is_some_and(|f| first.contains(f)) {
-                    first.insert(focused, id, a);
+                    first.insert_at(focused, id, a, pointer, smart);
                 } else {
-                    second.insert(focused, id, b);
+                    second.insert_at(focused, id, b, pointer, smart);
                 }
             }
+        }
+    }
+
+    pub fn update_axes(&mut self, area: Rect, gap: i32, preserve: bool) {
+        if let Self::Split {
+            vertical,
+            ratio,
+            first,
+            second,
+        } = self
+        {
+            if !preserve {
+                *vertical = area.width >= area.height;
+            }
+            let (a, b) = split(area, *vertical, *ratio, gap);
+            first.update_axes(a, gap, preserve);
+            second.update_axes(b, gap, preserve);
         }
     }
 

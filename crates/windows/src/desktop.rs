@@ -304,6 +304,10 @@ unsafe fn monitor_dpi(monitor: HMONITOR) -> u32 {
     }
 }
 
+pub fn window_dpi(hwnd: HWND) -> u32 {
+    unsafe { monitor_dpi(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST)) }
+}
+
 pub fn set_dpi_awareness() {
     unsafe {
         let user = GetModuleHandleW(wide("user32.dll").as_ptr());

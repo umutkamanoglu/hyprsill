@@ -1,5 +1,10 @@
 # Ayarlar ve duvar kâğıdı
 
+0.3 tema, hareket profilleri, Dwindle/fare seçenekleri ve yeni komutlar için
+[Masaüstü deneyimi](DESKTOP-EXPERIENCE.md) belgesine bakın. Eski dosyalar
+bellekte uyarlanır; Kaydet önceki dosyayı yedekler. Aşağıdaki 0.2 temel ayarlar
+ve wallpaper davranışları geçerliliğini korur.
+
 0.2.0 kapsamı: Explorer yanında grafik yapılandırma ve kendi masaüstü yüzeyi.
 Kalıcı kabuk kaydı, Explorer'ı kapatma, görev çubuğu/sistem tepsisi yerine geçme
 ve oturum açılışına kurulum bu sürümde yapılmaz. Bu kapsam kullanıcıyla seçildi.
